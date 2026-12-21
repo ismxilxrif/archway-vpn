@@ -79,6 +79,9 @@ On Arch Linux, build the package with the PKGBUILD in `packaging/aur/`, and inst
    - With SSO, turn on *Enable Single Sign On (SSO) for VPN Tunnel* and set **SSO Port** to the FortiGate's `auth-ike-saml-port`, for example 10443.
    - Without SSO, choose *Username and password (EAP)* or *None (pre-shared key only)*.
 3. If your FortiGate or EMS profile needs it, adjust **VPN Settings**, **Phase 1**, **Phase 2** and **Network**. The defaults are FortiClient's: AES128-SHA1 and AES256-SHA256 with DH group 20.
+   - Encryption can be AES-CBC (AES128, AES192, AES256) or AES-GCM (AES128GCM, AES256GCM). GCM has no separate authentication hash.
+   - In **Phase 1**, the **PRF** is the same as the authentication hash unless you choose another one. A GCM proposal always needs a PRF. Archway starts with SHA256 for AES128GCM and SHA384 for AES256GCM. Phase 2 has no PRF.
+   - In **Phase 2**, *Enable Perfect Forward Secrecy (PFS)* adds a new key exchange with the selected DH groups each time the Phase 2 keys are renewed. PFS is off by default. Set it the same as the FortiGate's Phase 2 (`set pfs enable` and `set dhgrp`). If the two settings differ, the tunnel comes up but stops at the first rekey.
 4. Click **Connect**. With SSO your browser opens; log in there. Then the system asks for your password. Once the tunnel is up, the status shows **Connected**.
 
    ![A connected FortiGate connection with its IP address, traffic and routes](docs/connected.png)
