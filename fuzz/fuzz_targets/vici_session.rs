@@ -22,6 +22,7 @@ fn params() -> ConnParams {
         ike_proposals: vec1::vec1!["aes128-sha1".parse().unwrap()],
         dh_groups: vec1::vec1![DhGroup::Ecp384],
         esp_proposals: vec1::vec1!["aes128-sha1".parse().unwrap()],
+        esp_dh_groups: Some(vec1::vec1![DhGroup::Ecp256]),
         local_id: None,
         auth: ClientAuth::Eap {
             identity: EapIdentity::Uid("0123456789ABCDEF0123456789ABCDEF".parse().unwrap()),
