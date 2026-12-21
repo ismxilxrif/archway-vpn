@@ -332,7 +332,7 @@ The GUI polls the session's status over D-Bus. OpenVPN® 3's services do the pri
 - The pkexec prompt names the binary path. Run the app from a location that only you (or root) can write to.
 - The backend runs no shell and no external commands. It configures the kernel over netlink, hands DNS to the standard `resolvconf` (through strongSwan) and controls strongSwan over its VICI socket. Interface names, routes, gateway names and proposals are checked against strict formats before anything runs as root, so a shared profile or a gateway can't inject commands.
 - strongSwan runs as a private instance with its own config and control socket in `/run/archway-vpn` (root only), with a fixed plugin list.
-- Fortinet-specific Mode Config extras (split networks sent as Fortinet attributes, search domain, banner) and Fortinet private notifies (license blob, EMS serial) aren't used. Routes come from the traffic selectors or from the custom routes in the profile.
+- Split networks from mode config (`ipv4-split-include`, sent as `INTERNAL_IP4_SUBNET`) are read by the optional strongSwan plugin in [`strongswan-plugin/`](strongswan-plugin/README.md), which must be built for the installed strongSwan version. With "As pushed by the FortiGate" routing, Archway routes those networks where the traffic selectors cover them, so a FortiGate that agrees to `0.0.0.0/0` still gets a split tunnel. Without the plugin, or without split networks, routes come from the traffic selectors. Other mode config extras (search domain, banner) and Fortinet private notifies (license blob, EMS serial) aren't used.
 - The xfrm `if_id` and route tag are fixed, which is why only one connection can be up at a time.
 
 ### Testing

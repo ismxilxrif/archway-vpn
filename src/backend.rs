@@ -515,7 +515,14 @@ fn run_privileged(r: &BackendRequest) -> Result<(), String> {
 /// One VPN session with charon running: connect, set up the tunnel, drop privileges, wait, tear down.
 fn session(r: &BackendRequest, child: &mut std::process::Child) -> Result<(), String> {
     let mut v = charon::wait_for_socket(child, Duration::from_secs(5))?;
-    charon::check_plugins(&mut v, r.set_dns)?;
+    let split_plugin = charon::check_plugins(&mut v, r.set_dns)?;
+    if matches!(r.routes, Routes::Gateway) && !split_plugin {
+        blog(format!(
+            "split networks from mode config aren't read: the strongSwan plugin {} isn't loaded (not installed, or \
+             built for another strongSwan version; charon's log says which). Routing the traffic selectors.",
+            charon::SPLIT_PLUGIN
+        ));
+    }
     let params = ConnParams {
         gateway: r.gateway.clone(),
         ike_port: r.ike_port,
@@ -560,6 +567,12 @@ fn tunnel_session(
         est.vip,
         nets(&est.remote_ts)
     ));
+    if !est.split.is_empty() {
+        blog(format!(
+            "split networks from mode config: [{}]",
+            nets(&est.split)
+        ));
+    }
     status(BackendEvent::Established { ip: est.vip });
     if STOP.load(Ordering::SeqCst) {
         return Ok(());

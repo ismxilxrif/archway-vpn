@@ -9,7 +9,8 @@ use crate::resolved;
 pub struct TunnelOpts {
     pub ifname: IfName,
     pub mtu: Mtu,
-    /// None = use the gateway's traffic selectors; Some = override (0.0.0.0/0 = full tunnel)
+    /// None = what the gateway sends: its split networks, or else its traffic selectors; Some = override (0.0.0.0/0 =
+    /// full tunnel)
     pub routes: Option<Vec<Ipv4Net>>,
     pub block_ipv6: bool,
     pub set_dns: bool,
@@ -56,20 +57,14 @@ impl Tunnel {
     ) -> Result<(), String> {
         netlink::link_up(self.index, o.mtu)?;
         netlink::add_addr(self.index, est.vip)?;
-        let mut routes = o.routes.clone().unwrap_or_else(|| est.remote_ts.clone());
+        let mut routes = o.routes.clone().unwrap_or_else(|| gateway_routes(est, log));
         self.full = routes.iter().any(|r| r.prefix() == 0);
+        // the IKE and ESP packets to the gateway must not go into the tunnel themselves
+        if self.full || routes.iter().any(|r| r.contains_addr(est.gateway)) {
+            self.keep_gateway_outside(est, log)?;
+        }
         if self.full {
-            // keep the gateway reachable outside the tunnel, then cover 0/0 with two /1 routes
-            let (via, oif) = netlink::route_to(est.gateway)?;
-            let host = Ipv4Net::new(est.gateway, 32)?;
-            if netlink::add_route_via(host, via, oif)? {
-                self.undo.push(Undo::Route(host));
-            } else {
-                log(format!(
-                    "using the existing route to the gateway {}",
-                    est.gateway
-                ));
-            }
+            // cover 0/0 with two /1 routes, more specific than the default route
             routes = Ipv4Net::HALVES.to_vec();
             if o.block_ipv6 {
                 netlink::add_ipv6_block()?;
@@ -95,6 +90,25 @@ impl Tunnel {
         Ok(())
     }
 
+    /// A host route to the gateway through the current uplink, unless one exists already.
+    fn keep_gateway_outside(
+        &mut self,
+        est: &Established,
+        log: &dyn Fn(String),
+    ) -> Result<(), String> {
+        let (via, oif) = netlink::route_to(est.gateway)?;
+        let host = Ipv4Net::new(est.gateway, 32)?;
+        if netlink::add_route_via(host, via, oif)? {
+            self.undo.push(Undo::Route(host));
+        } else {
+            log(format!(
+                "using the existing route to the gateway {}",
+                est.gateway
+            ));
+        }
+        Ok(())
+    }
+
     /// Undo everything, newest first; each step independent.
     pub fn down(&mut self, log: &dyn Fn(String)) {
         while let Some(u) = self.undo.pop() {
@@ -110,6 +124,36 @@ impl Tunnel {
     }
 }
 
+/// The gateway's routes: its split networks (mode config) where the traffic selectors cover them, so a FortiGate that
+/// agrees to 0.0.0.0/0 still gets a split tunnel; without split networks, the traffic selectors themselves.
+fn gateway_routes(est: &Established, log: &dyn Fn(String)) -> Vec<Ipv4Net> {
+    if est.split.is_empty() {
+        return est.remote_ts.clone();
+    }
+    let mut routes: Vec<Ipv4Net> = Vec::new();
+    for s in &est.split {
+        let inside: Vec<Ipv4Net> = est.remote_ts.iter().filter_map(|t| t.overlap(s)).collect();
+        if inside.is_empty() {
+            log(format!(
+                "ignoring split network {s}: outside the traffic selectors"
+            ));
+        }
+        for n in inside {
+            if !routes.contains(&n) {
+                routes.push(n);
+            }
+        }
+    }
+    if routes.is_empty() {
+        log(
+            "no split network is inside the traffic selectors; routing the traffic selectors"
+                .into(),
+        );
+        return est.remote_ts.clone();
+    }
+    routes
+}
+
 #[cfg(test)]
 mod tests {
     //! Real kernel tests in a throwaway network namespace: run with `scripts/netns-test.sh`.
@@ -121,7 +165,41 @@ mod tests {
             gateway: Ipv4Addr::new(198, 51, 100, 7),
             vip: Ipv4Addr::new(10, 98, 0, 2),
             remote_ts: remote_ts.iter().map(|t| t.parse().unwrap()).collect(),
+            split: vec![],
         }
+    }
+
+    fn nets(v: &[&str]) -> Vec<Ipv4Net> {
+        v.iter().map(|t| t.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn split_networks_narrow_the_traffic_selectors() {
+        let mut e = est(&["0.0.0.0/0"]);
+        assert_eq!(
+            gateway_routes(&e, &quiet),
+            nets(&["0.0.0.0/0"]),
+            "no split networks"
+        );
+        e.split = nets(&["10.0.0.0/8", "192.168.10.0/24"]);
+        assert_eq!(
+            gateway_routes(&e, &quiet),
+            e.split,
+            "FortiGate agreed to 0/0"
+        );
+        let mut e = est(&["10.20.0.0/16", "172.16.0.0/12"]);
+        e.split = nets(&["10.0.0.0/8", "172.16.5.0/24", "192.168.0.0/16"]);
+        assert_eq!(
+            gateway_routes(&e, &quiet),
+            nets(&["10.20.0.0/16", "172.16.5.0/24"]),
+            "only what the traffic selectors cover"
+        );
+        e.split = nets(&["192.168.0.0/16"]);
+        assert_eq!(
+            gateway_routes(&e, &quiet),
+            e.remote_ts,
+            "nothing inside: the traffic selectors"
+        );
     }
 
     fn opts(routes: Option<Vec<Ipv4Net>>) -> TunnelOpts {

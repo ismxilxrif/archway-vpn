@@ -41,6 +41,13 @@ const REQUIRED: [&str; 5] = [
     "eap-mschapv2",
 ];
 pub const CONN: &str = "archway";
+/// Our own plugin (strongswan-plugin/): asks for the gateway's split networks and logs them. Optional: it must be built
+/// for the exact strongSwan version, and without it routes come from the traffic selectors.
+pub const SPLIT_PLUGIN: &str = "archway-subnets";
+/// The plugin's log line, followed by `<address> <netmask>`.
+const SPLIT_LINE: &str = "archway-subnet ";
+/// More split networks than a gateway plausibly sends; the rest are ignored.
+const MAX_SPLIT: usize = 256;
 
 pub fn charon_binary() -> Option<&'static str> {
     CHARON_PATHS.into_iter().find(|p| Path::new(p).is_file())
@@ -128,7 +135,8 @@ pub fn resolvconf_target() -> Option<PathBuf> {
 pub fn config(keepalive_s: u32, verbose: bool, dns_name: Option<&str>) -> String {
     let run = RUN_DIR;
     let level = if verbose { 2 } else { 1 };
-    let mut plugins = PLUGINS.join(" ");
+    // not critical: if it's missing or built for another strongSwan version, charon logs that and goes on
+    let mut plugins = format!("{} {SPLIT_PLUGIN}", PLUGINS.join(" "));
     let mut resolve = String::new();
     if let Some(n) = dns_name {
         plugins.push_str(" resolve ");
@@ -254,8 +262,9 @@ struct Stats {
     plugins: Vec<String>,
 }
 
-/// Check that the plugins we need are loaded (`resolve` too when VPN DNS is wanted).
-pub fn check_plugins(v: &mut Vici, dns: bool) -> Result<(), String> {
+/// Check that the plugins we need are loaded (`resolve` too when VPN DNS is wanted). Ok(true) when the optional
+/// `SPLIT_PLUGIN` is loaded too.
+pub fn check_plugins(v: &mut Vici, dns: bool) -> Result<bool, String> {
     let s: Stats = v.request(
         Cmd::Stats,
         &Empty {},
@@ -267,7 +276,7 @@ pub fn check_plugins(v: &mut Vici, dns: bool) -> Result<(), String> {
         .filter(|p| !s.plugins.iter().any(|l| l == p))
         .collect();
     if missing.is_empty() {
-        Ok(())
+        Ok(s.plugins.iter().any(|l| l == SPLIT_PLUGIN))
     } else {
         Err(format!(
             "strongSwan is missing plugin(s) {}; install the extra plugins (Debian/Ubuntu: `sudo apt install charon-systemd strongswan-swanctl libstrongswan-standard-plugins libcharon-extra-plugins libcharon-extauth-plugins`)",
@@ -436,6 +445,8 @@ pub struct Established {
     pub vip: Ipv4Addr,
     /// remote traffic selectors (what the FortiGate routes through the tunnel)
     pub remote_ts: Vec<Ipv4Net>,
+    /// split networks from mode config (INTERNAL_IP4_SUBNET), as `SPLIT_PLUGIN` logged them; empty without it
+    pub split: Vec<Ipv4Net>,
 }
 
 /// Turn charon's log of a failed `initiate` into a message the user can act on (see `diag`).
@@ -535,7 +546,44 @@ pub fn connect(v: &mut Vici, p: &ConnParams, log: &dyn Fn(String)) -> Result<Est
         return Err(explain(&lines));
     }
     // an SA we can't use (no virtual IP, IPv6 gateway) must not stay up at the gateway
-    established(v, log).inspect_err(|_| terminate(v))
+    let mut est = established(v, log).inspect_err(|_| terminate(v))?;
+    est.split = split_networks(&lines, log);
+    Ok(est)
+}
+
+/// The split networks in `SPLIT_PLUGIN`'s log lines. The gateway chose these values, so each is checked here and a bad
+/// one is skipped, not trusted.
+pub fn split_networks(lines: &[String], log: &dyn Fn(String)) -> Vec<Ipv4Net> {
+    let mut out = Vec::new();
+    for rest in lines.iter().filter_map(|l| l.strip_prefix(SPLIT_LINE)) {
+        if out.len() == MAX_SPLIT {
+            log(format!(
+                "ignoring split networks after the first {MAX_SPLIT}"
+            ));
+            break;
+        }
+        match split_network(rest) {
+            Ok(n) if !out.contains(&n) => out.push(n),
+            Ok(_) => {}
+            Err(e) => log(format!(
+                "ignoring split network {:?}: {e}",
+                rest.chars().take(64).collect::<String>()
+            )),
+        }
+    }
+    out
+}
+
+/// `<address> <netmask>`, both dotted quads.
+fn split_network(s: &str) -> Result<Ipv4Net, String> {
+    let (addr, mask) = s
+        .split_once(' ')
+        .ok_or("expected an address and a netmask")?;
+    let ip = |t: &str| {
+        t.parse::<Ipv4Addr>()
+            .map_err(|_| "expected an IPv4 address and netmask".to_string())
+    };
+    Ipv4Net::from_netmask(ip(addr)?, ip(mask)?)
 }
 
 /// The virtual IP and remote traffic selectors of our SA (`list-sas`).
@@ -578,6 +626,7 @@ pub fn established(v: &mut Vici, log: &dyn Fn(String)) -> Result<Established, St
         gateway,
         vip,
         remote_ts,
+        split: Vec::new(),
     })
 }
 
@@ -762,6 +811,46 @@ mod tests {
         assert!(
             !s.contains("token-secret") && !s.contains("psk-secret"),
             "secrets only go over load-shared"
+        );
+    }
+
+    #[test]
+    fn split_networks_come_from_the_plugin_lines_only() {
+        let lines: Vec<String> = [
+            "establishing CHILD_SA archway",
+            "archway-subnet 10.0.0.0 255.0.0.0",
+            "archway-subnet 192.168.10.7 255.255.255.0",
+            "archway-subnet 10.0.0.0 255.0.0.0",
+            "archway-subnet 10.0.0.0 255.0.255.0",
+            "archway-subnet nonsense",
+            "  archway-subnet 172.16.0.0 255.240.0.0",
+            "authentication of 'archway-subnet 1.2.3.0 255.255.255.0' with pre-shared key successful",
+        ]
+        .map(String::from)
+        .to_vec();
+        let skipped = std::cell::RefCell::new(Vec::new());
+        let got = split_networks(&lines, &|l| skipped.borrow_mut().push(l));
+        assert_eq!(
+            got,
+            [
+                "10.0.0.0/8".parse::<Ipv4Net>().unwrap(),
+                "192.168.10.0/24".parse().unwrap()
+            ],
+            "duplicates dropped, host bits cleared, only whole lines from the plugin"
+        );
+        assert_eq!(skipped.borrow().len(), 2, "{:?}", skipped.borrow());
+        let many: Vec<String> = (0..300)
+            .map(|i| format!("archway-subnet 10.{}.{}.0 255.255.255.0", i / 256, i % 256))
+            .collect();
+        assert_eq!(split_networks(&many, &|_| {}).len(), MAX_SPLIT);
+    }
+
+    #[test]
+    fn the_split_plugin_is_loaded_but_not_critical() {
+        let c = config(20, false, None);
+        assert!(
+            c.contains(&format!(" {SPLIT_PLUGIN}\n")) && !c.contains(&format!("{SPLIT_PLUGIN}!")),
+            "{c}"
         );
     }
 

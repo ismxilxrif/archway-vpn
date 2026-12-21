@@ -35,6 +35,8 @@ fuzz_target!(|s: &str| {
     round_trip::<AzureGateway>(s);
     round_trip::<Tenant>(s);
     round_trip::<CertPin>(s);
+    // the split-network lines our strongSwan plugin logs, whose values the gateway chose
+    let _ = archway_vpn::charon::split_networks(&[format!("archway-subnet {s}")], &|_| {});
     if let Ok(g) = s.parse::<AzureGateway>() {
         // the name OpenVPN checks the certificate against: the VNet id in the same domain, a host name itself
         let cn = g.cert_name();

@@ -62,6 +62,29 @@ impl Ipv4Net {
         self.0.prefix_len()
     }
 
+    /// From an address and a dotted netmask, as in an IKEv2 INTERNAL_IP4_SUBNET attribute. Gateways sometimes send
+    /// the address with host bits set; those are cleared.
+    pub fn from_netmask(addr: Ipv4Addr, mask: Ipv4Addr) -> Result<Self, String> {
+        ipnet::Ipv4Net::with_netmask(addr, mask)
+            .map(|n| Self(n.trunc()))
+            .map_err(|_| format!("Netmask {mask} isn't contiguous."))
+    }
+
+    pub fn contains_addr(&self, a: Ipv4Addr) -> bool {
+        self.0.contains(&a)
+    }
+
+    /// What two networks have in common: CIDR blocks either nest or don't meet, so it's the smaller one or nothing.
+    pub fn overlap(&self, other: &Ipv4Net) -> Option<Ipv4Net> {
+        if self.0.contains(&other.0) {
+            Some(*other)
+        } else if other.0.contains(&self.0) {
+            Some(*self)
+        } else {
+            None
+        }
+    }
+
     /// Networks separated by commas, spaces or line breaks. An error names its line (1-based).
     pub fn parse_list(text: &str) -> Result<Vec<Ipv4Net>, String> {
         let mut out = Vec::new();
@@ -1206,6 +1229,39 @@ mod tests {
         );
         assert_eq!(DhGroup::ALL.map(u16::from), [14, 19, 20, 21]);
         assert_eq!(DhGroup::Ecp521.to_string(), "21");
+    }
+
+    #[test]
+    fn netmask_networks_and_overlap() {
+        let a = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let n = |s: &str| s.parse::<Ipv4Net>().unwrap();
+        assert_eq!(
+            Ipv4Net::from_netmask(a("10.1.2.3"), a("255.255.0.0")),
+            Ok(n("10.1.0.0/16")),
+            "host bits cleared"
+        );
+        assert_eq!(
+            Ipv4Net::from_netmask(a("10.0.0.0"), a("0.0.0.0")),
+            Ok(Ipv4Net::ALL)
+        );
+        assert!(Ipv4Net::from_netmask(a("10.0.0.0"), a("255.0.255.0")).is_err());
+        assert_eq!(
+            n("10.0.0.0/8").overlap(&n("10.2.0.0/16")),
+            Some(n("10.2.0.0/16"))
+        );
+        assert_eq!(
+            n("10.2.0.0/16").overlap(&n("10.0.0.0/8")),
+            Some(n("10.2.0.0/16"))
+        );
+        assert_eq!(
+            Ipv4Net::ALL.overlap(&n("192.168.1.0/24")),
+            Some(n("192.168.1.0/24"))
+        );
+        assert_eq!(n("10.0.0.0/8").overlap(&n("192.168.0.0/16")), None);
+        assert!(
+            n("10.0.0.0/8").contains_addr(a("10.9.9.9"))
+                && !n("10.0.0.0/8").contains_addr(a("11.0.0.1"))
+        );
     }
 
     #[test]
