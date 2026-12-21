@@ -9,7 +9,7 @@
 
 use crate::charon::{self, ConnParams};
 use crate::config::{Config, FortiGate, Profile, RouteMode, UserAuth, Vpn};
-use crate::net::{Ipv4Net, Secret};
+use crate::net::{DhGroup, Ipv4Net, Secret};
 use crate::protocol::{BackendEvent, BackendRequest, ClientAuth, EapIdentity, Routes};
 use crate::tunnel::{Tunnel, TunnelOpts};
 use crate::vici::EventName;
@@ -191,6 +191,7 @@ pub fn build_request(
         })?,
         ike_proposals: proposals(&p.ike.proposals, "Phase 1")?,
         esp_proposals: proposals(&p.esp.proposals, "Phase 2")?,
+        esp_dh_groups: pfs_groups(p)?,
         natt_keepalive: p.ike.natt_keepalive,
         ifname: p.network.ifname.clone(),
         mtu: p.network.mtu,
@@ -199,6 +200,22 @@ pub fn build_request(
         set_dns: p.network.set_dns,
         verbose: cfg.verbose,
     })
+}
+
+/// The Phase 2 PFS groups, or `None` with PFS off.
+fn pfs_groups(p: &FortiGate) -> Result<Option<Vec1<DhGroup>>, String> {
+    if !p.esp.pfs {
+        return Ok(None);
+    }
+    Vec1::try_from_vec(p.esp.dh_groups.clone())
+        .map(Some)
+        .map_err(|_| {
+            missing(
+                "a DH group for PFS",
+                "PFS is on, and each Phase 2 rekey needs a group for its key exchange",
+                "select one under Advanced → Phase 2, or turn PFS off",
+            )
+        })
 }
 
 /// Everything that would make the connection fail after the SSO login and the password prompt: all settings, the
@@ -505,6 +522,7 @@ fn session(r: &BackendRequest, child: &mut std::process::Child) -> Result<(), St
         ike_proposals: r.ike_proposals.clone(),
         dh_groups: r.dh_groups.clone(),
         esp_proposals: r.esp_proposals.clone(),
+        esp_dh_groups: r.esp_dh_groups.clone(),
         local_id: r.local_id.clone(),
         auth: r.auth.clone(),
         psk: r.psk.clone(),
@@ -655,6 +673,7 @@ mod tests {
             crate::net::ike_proposals(&r.ike_proposals, &r.dh_groups),
             ["aes128-sha1-ecp384", "aes256-sha256-ecp384"]
         );
+        assert_eq!(r.esp_dh_groups, None, "PFS is off by default");
         assert_eq!(r.routes, Routes::Gateway);
     }
 
@@ -723,6 +742,13 @@ mod tests {
         refused(
             bad(&|q| q.fg().esp.proposals.clear()),
             "can't connect without a Phase 2 proposal",
+        );
+        refused(
+            bad(&|q| {
+                q.fg().esp.pfs = true;
+                q.fg().esp.dh_groups.clear();
+            }),
+            "can't connect without a DH group for PFS",
         );
         let e = bad(&|q| {
             q.fg().network.route_mode = RouteMode::Custom;

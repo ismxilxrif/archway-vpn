@@ -276,15 +276,17 @@ impl Drop for Secret {
     }
 }
 
-/// Phase 1/2 encryption (AES-CBC key size).
+/// Phase 1/2 encryption: AES-CBC, or AES-GCM with a 16-byte ICV (the two GCM ciphers FortiGate offers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encryption {
     Aes128,
     Aes192,
     Aes256,
+    Aes128Gcm,
+    Aes256Gcm,
 }
 
-/// Phase 1/2 integrity / PRF hash.
+/// Phase 1/2 integrity hash, and the Phase 1 PRF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hash {
     Sha1,
@@ -325,12 +327,44 @@ impl From<DhGroup> for u16 {
 }
 
 impl Encryption {
-    pub const ALL: [Encryption; 3] = [Self::Aes128, Self::Aes192, Self::Aes256];
-    fn swan(self) -> &'static str {
+    pub const ALL: [Encryption; 5] = [
+        Self::Aes128,
+        Self::Aes192,
+        Self::Aes256,
+        Self::Aes128Gcm,
+        Self::Aes256Gcm,
+    ];
+
+    /// GCM authenticates the data itself, so its proposals carry no integrity hash.
+    pub fn is_aead(self) -> bool {
+        matches!(self, Self::Aes128Gcm | Self::Aes256Gcm)
+    }
+
+    /// The PRF a GCM Phase 1 proposal starts with: the hash matching the key's strength, as FortiGate pairs them.
+    pub fn default_prf(self) -> Option<Hash> {
+        match self {
+            Self::Aes128Gcm => Some(Hash::Sha256),
+            Self::Aes256Gcm => Some(Hash::Sha384),
+            _ => None,
+        }
+    }
+
+    /// The name in profile files and in the FortiGate's CLI.
+    fn name(self) -> &'static str {
         match self {
             Self::Aes128 => "aes128",
             Self::Aes192 => "aes192",
             Self::Aes256 => "aes256",
+            Self::Aes128Gcm => "aes128gcm",
+            Self::Aes256Gcm => "aes256gcm",
+        }
+    }
+
+    fn swan(self) -> &'static str {
+        match self {
+            Self::Aes128Gcm => "aes128gcm16",
+            Self::Aes256Gcm => "aes256gcm16",
+            e => e.name(),
         }
     }
 }
@@ -365,7 +399,7 @@ impl FromStr for Encryption {
     fn from_str(s: &str) -> Result<Self, String> {
         Self::ALL
             .into_iter()
-            .find(|e| e.swan().eq_ignore_ascii_case(s))
+            .find(|e| e.name().eq_ignore_ascii_case(s))
             .ok_or_else(|| format!("Unsupported encryption {}.", quoted(s)))
     }
 }
@@ -382,7 +416,7 @@ impl FromStr for Hash {
 
 impl fmt::Display for Encryption {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.swan().to_ascii_uppercase())
+        f.write_str(&self.name().to_ascii_uppercase())
     }
 }
 
@@ -398,38 +432,84 @@ impl fmt::Display for DhGroup {
     }
 }
 
-/// A Phase 1/2 proposal. In profile files and requests it's written `aes128-sha1`.
+/// A Phase 1/2 proposal, written as in the FortiGate's CLI: `aes128-sha1` (CBC with an integrity hash, which is also
+/// the PRF), `aes256-sha256-prfsha384` (a separate PRF), `aes256gcm-prfsha384` or `aes256gcm` (GCM, no hash).
+/// Parsing guarantees `hash` is set exactly when `enc` is CBC. Only Phase 1 uses `prf`: ESP has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Proposal {
     pub enc: Encryption,
-    pub hash: Hash,
+    pub hash: Option<Hash>,
+    pub prf: Option<Hash>,
 }
 
 /// What "Add proposal" starts with.
 impl Default for Proposal {
     fn default() -> Self {
+        Proposal::cbc(Encryption::Aes256, Hash::Sha256)
+    }
+}
+
+impl Proposal {
+    /// A CBC proposal whose hash is also the PRF.
+    pub const fn cbc(enc: Encryption, hash: Hash) -> Self {
         Proposal {
-            enc: Encryption::Aes256,
-            hash: Hash::Sha256,
+            enc,
+            hash: Some(hash),
+            prf: None,
         }
+    }
+
+    /// Switches the cipher and keeps the proposal valid: GCM drops the hash and needs a PRF in Phase 1, CBC needs a
+    /// hash back.
+    pub fn set_enc(&mut self, enc: Encryption, phase1: bool) {
+        self.enc = enc;
+        if enc.is_aead() {
+            self.hash = None;
+            if phase1 {
+                self.prf = self.prf.or(enc.default_prf());
+            }
+        } else if self.hash.is_none() {
+            self.hash = Some(self.prf.unwrap_or(Hash::Sha256));
+        }
+    }
+
+    /// The PRF strongSwan gets, when it can't take it from the hash.
+    fn ike_prf(&self) -> Option<Hash> {
+        self.prf.or_else(|| self.enc.default_prf())
+    }
+
+    fn parse_parts(s: &str) -> Option<Self> {
+        let mut parts = s.split('-');
+        let enc: Encryption = parts.next()?.parse().ok()?;
+        let mut rest: Vec<&str> = parts.collect();
+        let prf = match rest.last() {
+            // `get`, not slicing: the text may have a multi-byte character there
+            Some(last) if last.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("prf")) => {
+                let h = last[3..].parse().ok()?;
+                rest.pop();
+                Some(h)
+            }
+            _ => None,
+        };
+        let hash = match rest.as_slice() {
+            [] => None,
+            [h] => Some(h.parse().ok()?),
+            _ => return None,
+        };
+        (hash.is_some() != enc.is_aead()).then_some(Proposal { enc, hash, prf })
     }
 }
 
 impl FromStr for Proposal {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        let parsed = s.split_once('-').and_then(|(e, h)| {
-            Some(Proposal {
-                enc: e.parse().ok()?,
-                hash: h.parse().ok()?,
-            })
-        });
-        parsed.ok_or_else(|| {
+        Proposal::parse_parts(s).ok_or_else(|| {
             let names = |v: &[&str]| v.join(", ");
             format!(
-                "Invalid proposal {}: expected encryption-hash such as \"aes128-sha1\" (encryption: {}; hash: {}).",
+                "Invalid proposal {}: expected e.g. \"aes128-sha1\", \"aes128-sha1-prfsha256\" or \"aes256gcm-prfsha384\" \
+                 (encryption: {}; hash: {}).",
                 quoted(s),
-                names(&Encryption::ALL.map(Encryption::swan)),
+                names(&Encryption::ALL.map(Encryption::name)),
                 names(&Hash::ALL.map(Hash::swan))
             )
         })
@@ -438,33 +518,68 @@ impl FromStr for Proposal {
 
 impl fmt::Display for Proposal {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}-{}", self.enc.swan(), self.hash.swan())
+        f.write_str(self.enc.name())?;
+        if let Some(h) = self.hash {
+            write!(f, "-{}", h.swan())?;
+        }
+        if let Some(p) = self.prf {
+            write!(f, "-prf{}", p.swan())?;
+        }
+        Ok(())
     }
 }
 
 /// strongSwan IKE proposals: one per Phase 1 proposal, each with all DH groups, strongest first (the first one goes
-/// in the KE payload).
+/// in the KE payload). GCM always gets an explicit PRF: strongSwan can't take one from an AEAD cipher.
 pub fn ike_proposals(props: &Vec1<Proposal>, groups: &Vec1<DhGroup>) -> Vec<String> {
+    let g = swan_groups(groups);
+    props
+        .iter()
+        .map(|p| {
+            let mut s = p.enc.swan().to_string();
+            if let Some(h) = p.hash {
+                s += &format!("-{}", h.swan());
+            }
+            if let Some(prf) = p.ike_prf() {
+                s += &format!("-prf{}", prf.swan());
+            }
+            format!("{s}-{g}")
+        })
+        .collect()
+}
+
+/// strongSwan ESP proposals: one per Phase 2 proposal. With PFS, each lists the DH groups, which makes strongSwan
+/// require a key exchange when the Phase 2 SA is rekeyed. ESP has no PRF, so a proposal's `prf` is never sent.
+pub fn esp_proposals(props: &Vec1<Proposal>, pfs: Option<&Vec1<DhGroup>>) -> Vec<String> {
+    props
+        .iter()
+        .map(|p| {
+            let mut s = p.enc.swan().to_string();
+            if let Some(h) = p.hash {
+                s += &format!("-{}", h.swan());
+            }
+            if let Some(g) = pfs {
+                s += &format!("-{}", swan_groups(g));
+            }
+            s
+        })
+        .collect()
+}
+
+/// The groups joined with `-`, strongest first.
+fn swan_groups(groups: &Vec1<DhGroup>) -> String {
     let order = [
         DhGroup::Ecp384,
         DhGroup::Ecp521,
         DhGroup::Ecp256,
         DhGroup::Modp2048,
     ];
-    let g: Vec<&str> = order
+    order
         .iter()
         .filter(|x| groups.contains(x))
         .map(|x| x.swan())
-        .collect();
-    props
-        .iter()
-        .map(|p| format!("{p}-{}", g.join("-")))
-        .collect()
-}
-
-/// strongSwan ESP proposals: one per Phase 2 proposal.
-pub fn esp_proposals(props: &Vec1<Proposal>) -> Vec<String> {
-    props.iter().map(ToString::to_string).collect()
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// The FortiClient installation UID: 32 hex characters, sent with the SSO login and used as the EAP identity, so it
@@ -1071,18 +1186,12 @@ mod tests {
     #[test]
     fn proposals() {
         let p: Proposal = "AES256-Sha384".parse().unwrap();
-        assert_eq!(
-            p,
-            Proposal {
-                enc: Encryption::Aes256,
-                hash: Hash::Sha384
-            }
-        );
+        assert_eq!(p, Proposal::cbc(Encryption::Aes256, Hash::Sha384));
         assert_eq!(p.to_string(), "aes256-sha384");
         let e = "foo-bar".parse::<Proposal>().unwrap_err();
         assert!(
             e.contains("\"foo-bar\"")
-                && e.contains("aes128, aes192, aes256")
+                && e.contains("aes128, aes192, aes256, aes128gcm, aes256gcm")
                 && e.contains("sha1, sha256, sha384, sha512"),
             "{e}"
         );
@@ -1097,6 +1206,57 @@ mod tests {
         );
         assert_eq!(DhGroup::ALL.map(u16::from), [14, 19, 20, 21]);
         assert_eq!(DhGroup::Ecp521.to_string(), "21");
+    }
+
+    #[test]
+    fn gcm_and_prf_proposals() {
+        let cases = [
+            (
+                "aes256-sha256-prfsha384",
+                Encryption::Aes256,
+                Some(Hash::Sha256),
+                Some(Hash::Sha384),
+            ),
+            (
+                "aes256gcm-prfsha384",
+                Encryption::Aes256Gcm,
+                None,
+                Some(Hash::Sha384),
+            ),
+            ("aes128gcm", Encryption::Aes128Gcm, None, None),
+        ];
+        for (text, enc, hash, prf) in cases {
+            let p: Proposal = text.to_uppercase().parse().unwrap();
+            assert_eq!(p, Proposal { enc, hash, prf }, "{text}");
+            assert_eq!(p.to_string(), text);
+        }
+        for bad in [
+            "aes256gcm-sha256",
+            "aes256-prfsha256",
+            "aes256",
+            "aes256-sha1-sha256",
+            "aes256-sha1-prfmd5",
+            "aes256gcm-prf",
+            "aes256-sha1-prfsha1-prfsha1",
+            "aes256-sha1-pé",
+        ] {
+            assert!(bad.parse::<Proposal>().is_err(), "{bad}");
+        }
+        assert_eq!(Encryption::Aes256Gcm.to_string(), "AES256GCM");
+    }
+
+    #[test]
+    fn switching_cipher_keeps_the_proposal_valid() {
+        let mut p = Proposal::cbc(Encryption::Aes128, Hash::Sha1);
+        p.set_enc(Encryption::Aes256Gcm, true);
+        assert_eq!((p.hash, p.prf), (None, Some(Hash::Sha384)));
+        p.set_enc(Encryption::Aes256, true);
+        assert_eq!((p.hash, p.prf), (Some(Hash::Sha384), Some(Hash::Sha384)));
+        let mut p2 = Proposal::cbc(Encryption::Aes128, Hash::Sha1);
+        p2.set_enc(Encryption::Aes128Gcm, false);
+        assert_eq!((p2.hash, p2.prf), (None, None), "Phase 2 has no PRF");
+        p2.set_enc(Encryption::Aes128, false);
+        assert_eq!(p2.hash, Some(Hash::Sha256));
     }
 
     #[test]
@@ -1199,14 +1359,8 @@ mod tests {
     fn proposals_for_strongswan() {
         use vec1::vec1;
         let p = vec1![
-            Proposal {
-                enc: Encryption::Aes128,
-                hash: Hash::Sha1
-            },
-            Proposal {
-                enc: Encryption::Aes256,
-                hash: Hash::Sha256
-            }
+            Proposal::cbc(Encryption::Aes128, Hash::Sha1),
+            Proposal::cbc(Encryption::Aes256, Hash::Sha256)
         ];
         let g = vec1![DhGroup::Modp2048, DhGroup::Ecp384];
         assert_eq!(
@@ -1216,7 +1370,36 @@ mod tests {
                 "aes256-sha256-ecp384-modp2048"
             ]
         );
-        assert_eq!(esp_proposals(&p), ["aes128-sha1", "aes256-sha256"]);
+        assert_eq!(esp_proposals(&p, None), ["aes128-sha1", "aes256-sha256"]);
+        assert_eq!(
+            esp_proposals(&p, Some(&g)),
+            [
+                "aes128-sha1-ecp384-modp2048",
+                "aes256-sha256-ecp384-modp2048"
+            ]
+        );
+        let new: Vec1<Proposal> = vec1![
+            "aes256gcm-prfsha512".parse().unwrap(),
+            "aes128gcm".parse().unwrap(),
+            "aes256-sha256-prfsha384".parse().unwrap()
+        ];
+        assert_eq!(
+            ike_proposals(&new, &vec1![DhGroup::Ecp384]),
+            [
+                "aes256gcm16-prfsha512-ecp384",
+                "aes128gcm16-prfsha256-ecp384",
+                "aes256-sha256-prfsha384-ecp384"
+            ]
+        );
+        assert_eq!(
+            esp_proposals(&new, Some(&vec1![DhGroup::Ecp256])),
+            [
+                "aes256gcm16-ecp256",
+                "aes128gcm16-ecp256",
+                "aes256-sha256-ecp256"
+            ],
+            "ESP never gets a PRF"
+        );
         assert!(DhGroup::try_from(5).is_err());
         assert_eq!(serde_json::to_string(&DhGroup::Ecp521).unwrap(), "21");
     }

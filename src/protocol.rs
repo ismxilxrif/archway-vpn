@@ -73,6 +73,9 @@ pub struct BackendRequest {
     pub dh_groups: Vec1<DhGroup>,
     pub ike_proposals: Vec1<Proposal>,
     pub esp_proposals: Vec1<Proposal>,
+    /// Phase 2 PFS groups; `None` is PFS off.
+    #[serde(default)]
+    pub esp_dh_groups: Option<Vec1<DhGroup>>,
     pub natt_keepalive: Keepalive,
     pub ifname: IfName,
     pub mtu: Mtu,
@@ -150,6 +153,7 @@ mod tests {
             dh_groups: vec1![DhGroup::Ecp384],
             ike_proposals: vec1!["aes128-sha1".parse().unwrap()],
             esp_proposals: vec1!["aes128-sha1".parse().unwrap()],
+            esp_dh_groups: Some(vec1![DhGroup::Ecp384]),
             natt_keepalive: Keepalive::try_from(20).unwrap(),
             ifname: "archway0".parse().unwrap(),
             mtu: Mtu::try_from(1400).unwrap(),
@@ -180,6 +184,11 @@ mod tests {
         assert!(rejected(&|v| v["ike_proposals"] = json!([])));
         assert!(rejected(&|v| v["esp_proposals"] = json!([])));
         assert!(rejected(&|v| v["dh_groups"] = json!([])));
+        assert!(
+            rejected(&|v| v["esp_dh_groups"] = json!([])),
+            "PFS on with no group"
+        );
+        assert!(!rejected(&|v| v["esp_dh_groups"] = json!(null)));
         assert!(rejected(&|v| v["routes"] = json!({"Custom": []})));
         assert!(
             rejected(&|v| v["auth"] = json!({"Eap": {"secret": "tok"}})),

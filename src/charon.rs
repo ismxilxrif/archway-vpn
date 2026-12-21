@@ -283,6 +283,8 @@ pub struct ConnParams {
     pub ike_proposals: Vec1<Proposal>,
     pub dh_groups: Vec1<DhGroup>,
     pub esp_proposals: Vec1<Proposal>,
+    /// Phase 2 PFS groups; `None` is PFS off.
+    pub esp_dh_groups: Option<Vec1<DhGroup>>,
     pub local_id: Option<LocalId>,
     pub auth: ClientAuth,
     pub psk: Secret,
@@ -344,7 +346,7 @@ pub fn conn_message(p: &ConnParams) -> BTreeMap<String, impl Serialize> {
     };
     let child = ChildSection {
         remote_ts: vec![Ipv4Net::ALL],
-        esp_proposals: net::esp_proposals(&p.esp_proposals),
+        esp_proposals: net::esp_proposals(&p.esp_proposals, p.esp_dh_groups.as_ref()),
         if_id_in: format!("{IF_ID:#x}"),
         if_id_out: format!("{IF_ID:#x}"),
     };
@@ -661,6 +663,7 @@ mod tests {
             ike_proposals: vec1!["aes128-sha1".parse().unwrap()],
             dh_groups: vec1![DhGroup::Ecp384],
             esp_proposals: vec1!["aes128-sha1".parse().unwrap()],
+            esp_dh_groups: None,
             local_id: None,
             auth: ClientAuth::Eap {
                 identity: EapIdentity::Uid("0123456789ABCDEF0123456789ABCDEF".parse().unwrap()),
@@ -760,6 +763,19 @@ mod tests {
             !s.contains("token-secret") && !s.contains("psk-secret"),
             "secrets only go over load-shared"
         );
+    }
+
+    #[test]
+    fn conn_message_carries_gcm_prf_and_pfs() {
+        use vec1::vec1;
+        let mut p = params();
+        p.ike_proposals = vec1!["aes256gcm-prfsha384".parse().unwrap()];
+        p.esp_proposals = vec1!["aes256gcm".parse().unwrap()];
+        p.esp_dh_groups = Some(vec1![DhGroup::Ecp256]);
+        let m = serde_vici::to_vec(&conn_message(&p)).unwrap();
+        let s = String::from_utf8_lossy(&m);
+        assert!(s.contains("aes256gcm16-prfsha384-ecp384"), "IKE: {s}");
+        assert!(s.contains("aes256gcm16-ecp256"), "ESP with PFS: {s}");
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub const DH_UNSUPPORTED: [u16; 8] = [1, 2, 5, 15, 16, 17, 18, 31];
 pub const NO_P1_PROPOSAL: &str = "Select at least one Phase 1 proposal.";
 pub const NO_DH_GROUP: &str = "Select at least one DH group.";
 pub const NO_P2_PROPOSAL: &str = "Select at least one Phase 2 proposal.";
+pub const NO_PFS_DH_GROUP: &str = "Select at least one DH group for PFS, or turn PFS off.";
 pub const NO_ROUTES: &str = "Enter at least one network, or choose another routing option.";
 
 const RNG_FAILED: &str = "the system random number generator works";
@@ -224,7 +225,11 @@ pub struct Ike {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Esp {
+    #[serde(deserialize_with = "esp_proposals")]
     pub proposals: Vec<Proposal>,
+    /// Perfect forward secrecy: a fresh key exchange in `dh_groups` each time the Phase 2 SA is rekeyed.
+    pub pfs: bool,
+    pub dh_groups: Vec<DhGroup>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -258,6 +263,17 @@ fn routes_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Ipv4Net>,
     routes.map_err(serde::de::Error::custom)
 }
 
+/// Phase 2 proposals. ESP has no PRF, so a proposal with one is a mistake worth saying, not one to drop silently.
+fn esp_proposals<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Proposal>, D::Error> {
+    let v = Vec::<Proposal>::deserialize(d)?;
+    match v.iter().find(|p| p.prf.is_some()) {
+        Some(p) => Err(serde::de::Error::custom(format!(
+            "Phase 2 proposal \"{p}\" has a PRF: only Phase 1 uses one. Remove its -prf part."
+        ))),
+        None => Ok(v),
+    }
+}
+
 /// An optional text setting. Older versions wrote a cleared field as `""`: an empty (or blank) string is not set.
 fn empty_as_none<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
@@ -275,14 +291,8 @@ where
 /// FortiClient's defaults: AES128-SHA1 and AES256-SHA256.
 fn default_proposals() -> Vec<Proposal> {
     vec![
-        Proposal {
-            enc: Encryption::Aes128,
-            hash: Hash::Sha1,
-        },
-        Proposal {
-            enc: Encryption::Aes256,
-            hash: Hash::Sha256,
-        },
+        Proposal::cbc(Encryption::Aes128, Hash::Sha1),
+        Proposal::cbc(Encryption::Aes256, Hash::Sha256),
     ]
 }
 
@@ -331,6 +341,8 @@ impl Default for Esp {
     fn default() -> Self {
         Self {
             proposals: default_proposals(),
+            pfs: false,
+            dh_groups: vec![DhGroup::Ecp384],
         }
     }
 }
@@ -426,6 +438,9 @@ impl FortiGate {
         }
         if self.esp.proposals.is_empty() {
             v.push(NO_P2_PROPOSAL);
+        }
+        if self.esp.pfs && self.esp.dh_groups.is_empty() {
+            v.push(NO_PFS_DH_GROUP);
         }
         if self.network.route_mode == RouteMode::Custom && self.network.custom_routes.is_empty() {
             v.push(NO_ROUTES);
@@ -1398,17 +1413,48 @@ mod tests {
     }
 
     #[test]
+    fn gcm_prf_and_pfs_round_trip_and_stay_out_when_unused() {
+        let mut p = profile("Office");
+        assert!(
+            !sparse(&p).contains("pfs"),
+            "PFS off is the default and isn't written"
+        );
+        p.fg().ike.proposals = vec![
+            "aes256gcm-prfsha384".parse().unwrap(),
+            "aes128-sha1-prfsha256".parse().unwrap(),
+        ];
+        p.fg().esp.proposals = vec!["aes256gcm".parse().unwrap()];
+        p.fg().esp.pfs = true;
+        p.fg().esp.dh_groups = vec![DhGroup::Modp2048, DhGroup::Ecp384];
+        let s = sparse(&p);
+        assert!(
+            s.contains("proposals = [\"aes256gcm-prfsha384\", \"aes128-sha1-prfsha256\"]")
+                && s.contains(
+                    "[esp]\nproposals = [\"aes256gcm\"]\npfs = true\ndh_groups = [14, 20]\n"
+                ),
+            "{s}"
+        );
+        let back = parse_profile(&s).unwrap();
+        assert_eq!(back.fortigate().unwrap().esp, p.fortigate().unwrap().esp);
+        assert_eq!(back.fortigate().unwrap().ike, p.fortigate().unwrap().ike);
+    }
+
+    #[test]
     fn profile_problems_name_what_is_missing() {
         let mut p = profile("Office");
         assert!(p.problems().is_empty());
         p.fg().ike.proposals.clear();
         p.fg().ike.dh_groups.clear();
         p.fg().esp.proposals.clear();
+        p.fg().esp.dh_groups.clear();
         p.fg().network.route_mode = RouteMode::Custom;
         assert_eq!(
             p.problems(),
-            [NO_P1_PROPOSAL, NO_DH_GROUP, NO_P2_PROPOSAL, NO_ROUTES]
+            [NO_P1_PROPOSAL, NO_DH_GROUP, NO_P2_PROPOSAL, NO_ROUTES],
+            "no PFS group is fine while PFS is off"
         );
+        p.fg().esp.pfs = true;
+        assert!(p.problems().contains(&NO_PFS_DH_GROUP));
     }
 
     #[test]
@@ -1424,6 +1470,8 @@ mod tests {
                 && err.contains("sha1, sha256, sha384, sha512"),
             "{err}"
         );
+        let err = parse_profile("[esp]\nproposals = [\"aes256gcm-prfsha384\"]\n").unwrap_err();
+        assert!(err.contains("only Phase 1 uses one"), "{err}");
         assert_eq!(
             parse_profile("[esp]\nproposals = [\"AES256-Sha384\"]\n")
                 .unwrap()

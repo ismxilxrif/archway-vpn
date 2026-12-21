@@ -1,0 +1,10 @@
+gateway = "vpn.example.com"
+
+[ike]
+proposals = ["aes256gcm-prfsha384", "aes256-sha256-prfsha512", "aes128-sha1"]
+dh_groups = [20, 21]
+
+[esp]
+proposals = ["aes256gcm", "aes128gcm", "aes256-sha256"]
+pfs = true
+dh_groups = [14, 20]

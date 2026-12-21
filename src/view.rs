@@ -1610,22 +1610,15 @@ fn advanced_cards(ui: &mut Ui, drafts: &mut Drafts, owner: &DraftOwner, p: &mut 
         },
     );
 
-    let dh = p
-        .ike
-        .dh_groups
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
     let p1 = format!(
         "{} · DH {}",
         proposals_summary(&p.ike.proposals),
-        if dh.is_empty() { "none" } else { &dh }
+        dh_list(&p.ike.dh_groups)
     );
     let p1_marked =
         p.ike.proposals.is_empty() || p.ike.dh_groups.is_empty() || has(drafts, &[Field::LocalId]);
     theme::fold_card(ui, "Phase 1", &p1, p1_marked, |ui| {
-        proposal_rows(ui, "p1", &mut p.ike.proposals);
+        proposal_rows(ui, "p1", &mut p.ike.proposals, true);
         form::warning_slot(
             ui,
             p.ike.proposals.is_empty().then_some(config::NO_P1_PROPOSAL),
@@ -1663,17 +1656,30 @@ fn advanced_cards(ui: &mut Ui, drafts: &mut Drafts, owner: &DraftOwner, p: &mut 
         });
     });
 
+    let pfs = if p.esp.pfs {
+        format!("PFS {}", dh_list(&p.esp.dh_groups))
+    } else {
+        "no PFS".into()
+    };
+    let no_pfs_group = p.esp.pfs && p.esp.dh_groups.is_empty();
     theme::fold_card(
         ui,
         "Phase 2",
-        &proposals_summary(&p.esp.proposals),
-        p.esp.proposals.is_empty(),
+        &format!("{} · {pfs}", proposals_summary(&p.esp.proposals)),
+        p.esp.proposals.is_empty() || no_pfs_group,
         |ui| {
-            proposal_rows(ui, "p2", &mut p.esp.proposals);
+            proposal_rows(ui, "p2", &mut p.esp.proposals, false);
             form::warning_slot(
                 ui,
                 p.esp.proposals.is_empty().then_some(config::NO_P2_PROPOSAL),
             );
+            ui.checkbox(&mut p.esp.pfs, "Enable Perfect Forward Secrecy (PFS)")
+                .on_hover_text("A new key exchange at each Phase 2 rekey. Must match the FortiGate's Phase 2 PFS setting, or the tunnel drops at the first rekey.");
+            if p.esp.pfs {
+                ui.label(theme::caption(ui, "DH Group"));
+                dh_checkboxes(ui, &mut p.esp.dh_groups);
+                form::warning_slot(ui, no_pfs_group.then_some(config::NO_PFS_DH_GROUP));
+            }
         },
     );
 
@@ -1860,6 +1866,18 @@ fn human(b: u64) -> String {
     format!("{v:.1} {}", units[i])
 }
 
+/// DH groups for a card summary: "20, 21", or "none".
+fn dh_list(groups: &[DhGroup]) -> String {
+    if groups.is_empty() {
+        return "none".into();
+    }
+    groups
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn proposals_summary(props: &[Proposal]) -> String {
     match props {
         [] => "no proposal".into(),
@@ -1868,38 +1886,26 @@ fn proposals_summary(props: &[Proposal]) -> String {
     }
 }
 
-fn proposal_rows(ui: &mut Ui, id: &str, props: &mut Vec<Proposal>) {
+/// One row per proposal. Phase 1 rows also pick the PRF; ESP has none.
+fn proposal_rows(ui: &mut Ui, id: &str, props: &mut Vec<Proposal>, phase1: bool) {
     let mut remove = None;
     egui::Grid::new(id)
-        .num_columns(3)
+        .num_columns(if phase1 { 4 } else { 3 })
         .spacing([12.0, 6.0])
         .min_col_width(150.0)
         .show(ui, |ui| {
             ui.label(theme::caption(ui, "Encryption"));
             ui.label(theme::caption(ui, "Authentication"));
+            if phase1 {
+                ui.label(theme::caption(ui, "PRF"));
+            }
             ui.end_row();
             for (i, p) in props.iter_mut().enumerate() {
-                let enc = egui::ComboBox::from_id_salt((id, i, "enc"))
-                    .width(150.0)
-                    .selected_text(p.enc.to_string())
-                    .show_ui(ui, |ui| {
-                        for e in Encryption::ALL {
-                            ui.selectable_value(&mut p.enc, e, e.to_string());
-                        }
-                    });
-                theme::labelled(enc.response, &format!("Encryption, proposal {}", i + 1));
-                let hash = egui::ComboBox::from_id_salt((id, i, "hash"))
-                    .width(150.0)
-                    .selected_text(p.hash.to_string())
-                    .show_ui(ui, |ui| {
-                        for h in Hash::ALL {
-                            ui.selectable_value(&mut p.hash, h, h.to_string());
-                        }
-                    });
-                theme::labelled(
-                    hash.response,
-                    &format!("Authentication, proposal {}", i + 1),
-                );
+                enc_combo(ui, (id, i), p, phase1);
+                hash_combo(ui, (id, i), p);
+                if phase1 {
+                    prf_combo(ui, (id, i), p);
+                }
                 if theme::small_icon_button(
                     ui,
                     true,
@@ -1920,6 +1926,64 @@ fn proposal_rows(ui: &mut Ui, id: &str, props: &mut Vec<Proposal>) {
     if props.len() < MAX_PROPOSALS && theme::quiet(ui, icon::PLUS, "Add Proposal").clicked() {
         props.push(Proposal::default());
     }
+}
+
+/// Picks the cipher through `set_enc`, so switching between CBC and GCM keeps the proposal valid.
+fn enc_combo(ui: &mut Ui, (id, i): (&str, usize), p: &mut Proposal, phase1: bool) {
+    let mut enc = p.enc;
+    let r = egui::ComboBox::from_id_salt((id, i, "enc"))
+        .width(150.0)
+        .selected_text(enc.to_string())
+        .show_ui(ui, |ui| {
+            for e in Encryption::ALL {
+                ui.selectable_value(&mut enc, e, e.to_string());
+            }
+        });
+    theme::labelled(r.response, &format!("Encryption, proposal {}", i + 1));
+    if enc != p.enc {
+        p.set_enc(enc, phase1);
+    }
+}
+
+/// The integrity hash; greyed out for GCM, which authenticates the data itself.
+fn hash_combo(ui: &mut Ui, (id, i): (&str, usize), p: &mut Proposal) {
+    let r = ui.add_enabled_ui(p.hash.is_some(), |ui| {
+        let mut h = p.hash.unwrap_or(Hash::Sha256);
+        let text = p.hash.map_or("Built in (GCM)".into(), |h| h.to_string());
+        let r = egui::ComboBox::from_id_salt((id, i, "hash"))
+            .width(150.0)
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                for x in Hash::ALL {
+                    ui.selectable_value(&mut h, x, x.to_string());
+                }
+            });
+        if p.hash.is_some() {
+            p.hash = Some(h);
+        }
+        r.response
+    });
+    let r = r
+        .inner
+        .on_disabled_hover_text("GCM authenticates the data itself.");
+    theme::labelled(r, &format!("Authentication, proposal {}", i + 1));
+}
+
+/// The Phase 1 PRF. CBC can take it from the hash; GCM must name one.
+fn prf_combo(ui: &mut Ui, (id, i): (&str, usize), p: &mut Proposal) {
+    const SAME: &str = "Same as authentication";
+    let r = egui::ComboBox::from_id_salt((id, i, "prf"))
+        .width(190.0)
+        .selected_text(p.prf.map_or(SAME.into(), |h| h.to_string()))
+        .show_ui(ui, |ui| {
+            if !p.enc.is_aead() {
+                ui.selectable_value(&mut p.prf, None, SAME);
+            }
+            for h in Hash::ALL {
+                ui.selectable_value(&mut p.prf, Some(h), h.to_string());
+            }
+        });
+    theme::labelled(r.response, &format!("PRF, proposal {}", i + 1));
 }
 
 /// DragValue for a range-limited setting: the widget's range keeps the value valid. `label` names it for screen
