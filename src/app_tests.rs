@@ -1388,11 +1388,20 @@ fn the_log_draws_only_the_lines_in_view() {
     let _t = TempConfig::new();
     let mut app = app_with(&MemoryStore::default());
     app.push_log("error: first\n  note: second".into());
-    assert_eq!(
-        app.log[app.log.len() - 2..],
-        ["error: first", "  note: second"],
-        "one row per line"
+    let [first, second] = &app.log[app.log.len() - 2..] else {
+        panic!("one row per line")
+    };
+    // `HH:MM:SS.mmm ` before the first line, as much space before the next
+    let (time, text) = first.split_at(13);
+    assert!(
+        time.len() == 13
+            && time.as_bytes()[2] == b':'
+            && time.as_bytes()[8] == b'.'
+            && time.ends_with(' '),
+        "{first:?}"
     );
+    assert_eq!(text, "error: first");
+    assert_eq!(second, &format!("{}  note: second", " ".repeat(13)));
     for i in 0..3000 {
         app.push_log(format!("line {i}"));
     }
@@ -1405,7 +1414,7 @@ fn the_log_draws_only_the_lines_in_view() {
     let (nodes, _) = app_frame(&ctx, &mut app, vec![]);
     let drawn = nodes
         .iter()
-        .filter(|(_, n)| n.value().is_some_and(|v| v.starts_with("line ")))
+        .filter(|(_, n)| n.value().is_some_and(|v| v.contains(" line ")))
         .count();
     assert!(drawn > 0 && drawn < 100, "{drawn} log lines laid out");
 }

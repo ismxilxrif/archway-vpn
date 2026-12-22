@@ -495,8 +495,15 @@ impl App {
     }
 
     fn push_log(&mut self, line: String) {
-        // one row per line: the log panel draws only the rows in view, which needs them all the same height
-        self.log.extend(line.lines().map(str::to_owned));
+        // one row per line: the log panel draws only the rows in view, which needs them all the same height. The
+        // time is when the line reached the window; continuation lines are indented under it.
+        let time = clock_time();
+        let pad = " ".repeat(time.len());
+        self.log
+            .extend(line.lines().enumerate().map(|(i, l)| match i {
+                0 => format!("{time} {l}"),
+                _ => format!("{pad} {l}"),
+            }));
         if self.log.len() > 5000 {
             self.log.drain(..1000);
         }
@@ -781,5 +788,26 @@ fn main() -> eframe::Result<()> {
             theme::install(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
+    )
+}
+
+/// The local time as `HH:MM:SS.mmm`, for log lines.
+fn clock_time() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as libc::time_t;
+    // SAFETY: tm is plain old data, all zeros is a valid value
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: localtime_r fills the tm we pass and keeps no pointer to it
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return "--:--:--.---".into();
+    }
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec,
+        now.subsec_millis()
     )
 }
