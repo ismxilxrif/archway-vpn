@@ -91,7 +91,7 @@ depends = [
 recommends = ["libgl1-mesa-dri", "libegl-mesa0"]
 # one package per VPN engine (the variants below), named after the engine, not a vendor, so connection types that share an
 # engine share it; a user installs only the one their connections need
-suggests = ["archway-vpn-ipsec", "archway-vpn-openvpn"]
+suggests = ["archway-vpn-ipsec", "archway-vpn-openconnect", "archway-vpn-openvpn"]
 # target/release is cargo-deb's placeholder for the real target dir; keep it as written
 assets = [
     ["target/release/archway-vpn", "usr/bin/", "755"],
@@ -129,6 +129,16 @@ depends = [
 recommends = []
 suggests = []
 assets = [["LICENSE-MIT", "usr/share/doc/archway-vpn-ipsec/", "644"]]
+
+[package.metadata.deb.variants.openconnect]
+name = "archway-vpn-openconnect"
+extended-description = """\
+Installs openconnect, pkexec, systemd and iproute2, the SSL VPN engine Archway's \
+FortiGate SSL VPN connections run on."""
+depends = ["archway-vpn", "openconnect", "pkexec", "systemd", "iproute2"]
+recommends = []
+suggests = []
+assets = [["LICENSE-MIT", "usr/share/doc/archway-vpn-openconnect/", "644"]]
 
 [package.metadata.deb.variants.openvpn]
 name = "archway-vpn-openvpn"
@@ -185,6 +195,7 @@ mesa-dri-drivers = "*"
 # engine share it; a user installs only the one their connections need
 [package.metadata.generate-rpm.suggests]
 archway-vpn-ipsec = "*"
+archway-vpn-openconnect = "*"
 archway-vpn-openvpn = "*"
 
 # The VPN engines, one package each (`cargo generate-rpm --variant <name>`): only dependencies, plus the licence so the
@@ -196,6 +207,16 @@ assets = [
     { source = "LICENSE-MIT", dest = "/usr/share/licenses/archway-vpn-ipsec/LICENSE-MIT", mode = "644", doc = true },
 ]
 requires = { archway-vpn = "*", strongswan = "*", polkit = "*", systemd = "*", iproute = "*" }
+recommends = {}
+suggests = {}
+
+[package.metadata.generate-rpm.variants.openconnect]
+name = "archway-vpn-openconnect"
+summary = "SSL VPN engine for Archway's FortiGate SSL VPN connections: openconnect, polkit, systemd and iproute"
+assets = [
+    { source = "LICENSE-MIT", dest = "/usr/share/licenses/archway-vpn-openconnect/LICENSE-MIT", mode = "644", doc = true },
+]
+requires = { archway-vpn = "*", openconnect = "*", polkit = "*", systemd = "*", iproute = "*" }
 recommends = {}
 suggests = {}
 

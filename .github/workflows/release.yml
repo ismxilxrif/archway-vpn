@@ -62,11 +62,13 @@ jobs:
         run: |
           cargo deb --no-build -o dist/
           cargo deb --no-build -o dist/ --variant ipsec
+          cargo deb --no-build -o dist/ --variant openconnect
           cargo deb --no-build -o dist/ --variant openvpn
       - name: cargo generate-rpm
         run: |
           cargo generate-rpm -o dist/
           cargo generate-rpm -o dist/ --variant ipsec
+          cargo generate-rpm -o dist/ --variant openconnect
           cargo generate-rpm -o dist/ --variant openvpn
       - name: Checksums
         run: cd dist && sha256sum -- * > SHA256SUMS
