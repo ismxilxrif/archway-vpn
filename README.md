@@ -1,8 +1,8 @@
 # Archway
 
-Connect to your FortiGate IPsec (IKEv2) VPN with single sign-on on Linux, which Fortinet's own FortiClient can't do. Archway also connects to Azure VPN gateways that sign you in with Microsoft Entra ID, which has no supported Linux client since Microsoft retired its Azure VPN Client for Linux.
+Connect to your FortiGate IPsec (IKEv2) VPN with single sign-on on Linux, which Fortinet's own FortiClient can't do. Archway also connects to FortiGate SSL VPN with a username, password and MFA push, and connects to Azure VPN gateways that sign you in with Microsoft Entra ID, which has no supported Linux client since Microsoft retired its Azure VPN Client for Linux.
 
-Archway is a desktop frontend for existing VPN engines. FortiGate connections run on [strongSwan](https://www.strongswan.org/), the open-source IPsec implementation, which handles the key exchange, encryption and tunnel; Archway adds the FortiGate SSO login and sets up routes and DNS. Azure VPN connections run on [OpenVPN® 3 Linux](https://codeberg.org/OpenVPN/openvpn3-linux); Archway adds the Entra sign-in and the connection settings from the Azure profile.
+Archway is a desktop frontend for existing VPN engines. FortiGate connections run on [strongSwan](https://www.strongswan.org/), the open-source IPsec implementation, which handles the key exchange, encryption and tunnel; Archway adds the FortiGate SSO login and sets up routes and DNS. FortiGate SSL VPN connections run on [openconnect](https://www.infradead.org/openconnect/); Archway does the sign-in and sets up routes and DNS. Azure VPN connections run on [OpenVPN® 3 Linux](https://codeberg.org/OpenVPN/openvpn3-linux); Archway adds the Entra sign-in and the connection settings from the Azure profile.
 
 > [!WARNING]
 > Archway is in a very early stage. Expect bugs and rough edges. If something breaks, please open an issue with the log (turn on verbose logging in Settings first).
@@ -13,7 +13,7 @@ Archway is a desktop frontend for existing VPN engines. FortiGate connections ru
 
 Archway's code is written by an AI coding assistant. I designed the architecture and directed the work, though I wrote none of the code. If you have problems with that, I understand: feel free to skip over this project.
 
-That being said, I did try to architect the application in a secure way. The most sensitive part, the encrypted tunnel itself (key exchange, encryption, rekeying), is handed over to strongSwan or OpenVPN® 3 Linux. Archway handles the vendor-specific sign-in and the settings around it. Requests to its root backend are typed and checked before anything runs, the backend runs no shell or external commands, and every parser that reads outside input is fuzzed. See [Configuration and security](#configuration-and-security) for details.
+That being said, I did try to architect the application in a secure way. The most sensitive part, the encrypted tunnel itself (key exchange, encryption, rekeying), is handed over to strongSwan or OpenVPN® 3 Linux. Archway handles the vendor-specific sign-in and the settings around it. Requests to its root backend are typed and checked before anything runs. The backend starts only the VPN engine: strongSwan's charon, or openconnect as your user. It never puts a secret on a command line. Every parser that reads outside input is fuzzed. See [Configuration and security](#configuration-and-security) for details.
 
 Nobody has audited the code. If you find a security problem, see [SECURITY.md](SECURITY.md).
 
@@ -23,7 +23,8 @@ Nobody has audited the code. If you find a security problem, see [SECURITY.md](S
 
 - **Azure VPN with Microsoft Entra ID.** Import the profile the Azure portal gives you and sign in through your browser. Archway runs these connections on OpenVPN® 3 Linux.
 - **FortiGate IPsec (IKEv2) with single sign-on.** Sign in through your own browser, with your organisation's usual login page, password manager and MFA, which Fortinet's FortiClient for Linux can't do. Classic username and password logins and pre-shared-key-only setups work too. Archway runs these connections on strongSwan.
-- **Built on established VPN engines.** The tunnel itself is handled by open-source VPN software with a long track record: [strongSwan](https://www.strongswan.org/) for FortiGate connections and [OpenVPN® 3 Linux](https://codeberg.org/OpenVPN/openvpn3-linux) for Azure VPN. Archway adds the sign-in and the settings.
+- **FortiGate SSL VPN with MFA push.** Sign in with your username and password, then approve the MFA request on your phone. A code prompt works too. Archway runs these connections on openconnect.
+- **Built on established VPN engines.** The tunnel itself is handled by open-source VPN software with a long track record: [strongSwan](https://www.strongswan.org/) for FortiGate IPsec, [openconnect](https://www.infradead.org/openconnect/) for FortiGate SSL VPN and [OpenVPN® 3 Linux](https://codeberg.org/OpenVPN/openvpn3-linux) for Azure VPN. Archway adds the sign-in and the settings.
 - **Flexible routing.** Send only your company's networks through the VPN, route all traffic through it, or pick the networks yourself.
 - **Leak protection.** Archway uses the VPN's DNS so internal servers resolve by name, and in full-tunnel mode it blocks IPv6 so nothing bypasses the VPN.
 - **Familiar settings.** Setting names and sections mirror FortiClient's, so you can copy a working configuration field by field. Most defaults match FortiClient's too; certificate verification on the SSO port is on by default.
@@ -49,6 +50,7 @@ Download the packages from the [latest release](../../releases/latest): the app,
 | Your connections | Engine | Package |
 |---|---|---|
 | FortiGate | strongSwan (IPsec IKEv2) and pkexec | `archway-vpn-ipsec` |
+| FortiGate SSL VPN | openconnect and pkexec | `archway-vpn-openconnect` |
 | Azure VPN | OpenVPN® 3 Linux | `archway-vpn-openvpn` |
 
 For FortiGate connections:
@@ -56,6 +58,13 @@ For FortiGate connections:
 ```bash
 sudo dnf install ./archway-vpn-[0-9]*.rpm ./archway-vpn-ipsec-*.rpm       # Fedora
 sudo apt install ./archway-vpn_*.deb ./archway-vpn-ipsec_*.deb             # Debian, Ubuntu
+```
+
+For FortiGate SSL VPN connections:
+
+```bash
+sudo dnf install ./archway-vpn-[0-9]*.rpm ./archway-vpn-openconnect-*.rpm  # Fedora
+sudo apt install ./archway-vpn_*.deb ./archway-vpn-openconnect_*.deb       # Debian, Ubuntu
 ```
 
 For Azure VPN connections, Debian 13 and Ubuntu 26.04 and newer ship OpenVPN® 3 Linux. On Fedora, first add the [dsommers/openvpn3 Copr](https://copr.fedorainfracloud.org/coprs/dsommers/openvpn3/) (`sudo dnf copr enable dsommers/openvpn3`); on Ubuntu 24.04 and Debian 12, [OpenVPN's repository](https://community.openvpn.net/openvpn/wiki/OpenVPN3Linux). Then:
@@ -67,7 +76,7 @@ sudo apt install ./archway-vpn_*.deb ./archway-vpn-openvpn_*.deb           # Deb
 
 If you use both kinds of connection, install both engine packages. Archway tells you when an engine is missing.
 
-On Arch Linux, build the package with the PKGBUILD in `packaging/aur/`, and install `strongswan` and `polkit` for FortiGate, or the `openvpn3` AUR package for Azure VPN (it needs `gdbuspp` from the AUR too; an AUR helper such as `yay` installs both). To build from source, see [Build and run](#build-and-run).
+On Arch Linux, build the package with the PKGBUILD in `packaging/aur/`, and install `strongswan` and `polkit` for FortiGate, `openconnect` and `polkit` for FortiGate SSL VPN, or the `openvpn3` AUR package for Azure VPN (it needs `gdbuspp` from the AUR too; an AUR helper such as `yay` installs both). To build from source, see [Build and run](#build-and-run).
 
 ## Usage
 
@@ -87,6 +96,18 @@ On Arch Linux, build the package with the PKGBUILD in `packaging/aur/`, and inst
    ![A connected FortiGate connection with its IP address, traffic and routes](docs/connected.png)
 5. Click **Disconnect** to close the tunnel. Closing the window disconnects too.
 
+### FortiGate SSL VPN
+
+This works for FortiGates that still have SSL VPN tunnel mode. FortiOS 7.6.3 and newer removed it: use the IPsec type there.
+
+1. Click **New Connection**, choose **FortiGate SSL VPN**, enter a name and the **Remote Gateway**, and click **Add Connection**.
+2. Under **Connection**, set **Port** to the FortiGate's SSL VPN port (`config vpn ssl settings` → `port`). Set **Realm** only if your portal link has one, as in `https://vpn.example.com/<realm>`.
+3. Under **Sign-in**, enter your username and password.
+4. Click **Connect**. The FortiGate checks your password and sends the MFA request. Approve it on your phone within two minutes. If the FortiGate asks for a code instead, type it in the prompt that opens.
+5. The system asks for your password. Then openconnect starts the tunnel and the status shows **Connected**.
+
+**Network** has the same routing choices as the IPsec type. *As pushed by the FortiGate* routes the FortiGate's split-tunnel networks, or all traffic when it sends none. **Security and Transport** has the certificate check and DTLS (UDP), both on by default.
+
 ### Azure VPN (Microsoft Entra ID)
 
 This works for Azure VPN gateways with Point-to-Site set to the OpenVPN tunnel type and Microsoft Entra ID authentication.
@@ -103,12 +124,13 @@ In **Settings** you can regenerate the Client UID (the FortiClient-style ID sent
 
 - IPv4 only, both inside the tunnel and for the gateway address.
 - One connection at a time.
-- FortiGate: IKEv1, IPsec over TCP, SSL VPN, client certificates, FortiToken push or OTP challenges and EMS / ZTNA compliance checks aren't supported.
+- FortiGate: IKEv1, IPsec over TCP, client certificates, FortiToken push or OTP challenges and EMS / ZTNA compliance checks aren't supported.
+- FortiGate SSL VPN: only username and password, with MFA by push or by code prompt. SAML sign-in, client certificates, MFA on a web form and split-exclude networks aren't supported.
 - Azure VPN: only gateways with the OpenVPN tunnel type and Microsoft Entra ID sign-in. Certificate and RADIUS sign-in, and the IKEv2 and SSTP tunnel types, aren't supported. Archway signs in again on every connect and doesn't keep a refresh token.
 
-For SSL VPN, client certificates and FortiToken MFA, use Fortinet's free, VPN-only [FortiClient](https://www.fortinet.com/support/product-downloads). EMS / ZTNA compliance checks need the licensed FortiClient with EMS.
+For SAML on SSL VPN, client certificates and FortiToken MFA on IPsec, use Fortinet's free, VPN-only [FortiClient](https://www.fortinet.com/support/product-downloads). EMS / ZTNA compliance checks need the licensed FortiClient with EMS.
 
-FortiClient doesn't always work well on Linux, though, and some newer distributions can't install it at all. If you need SSL VPN, IKEv1, another VPN type or one of the other features above, please [open an issue](../../issues). We can consider adding it if there's enough demand; [Connection types](#connection-types) explains how a new one fits in.
+FortiClient doesn't always work well on Linux, though, and some newer distributions can't install it at all. If you need IKEv1, another VPN type or one of the other features above, please [open an issue](../../issues). We can consider adding it if there's enough demand; [Connection types](#connection-types) explains how a new one fits in.
 
 ## Trademarks
 
@@ -136,6 +158,7 @@ as defined in the Apache-2.0 license, shall be dual licensed as above, without a
 |---|---|
 | OS | Linux with XFRM interface support (kernel ≥ 4.19) |
 | FortiGate connections | strongSwan: `charon-systemd` with the EAP plugins (packages in [Install](#install)). The app runs its own private instance; the system `strongswan` service doesn't need to run. libreswan can't be used because it has no EAP-MSCHAPv2. Also systemd, `ip` (iproute2), `pkexec` (polkit) with a desktop polkit agent, and a `resolvconf` implementation for VPN DNS. |
+| FortiGate SSL VPN connections | `openconnect` 8.20 or newer, `ip` (iproute2), `pkexec` (polkit) with a desktop polkit agent, systemd, and systemd-resolved for VPN DNS. |
 | Azure VPN connections | OpenVPN® 3 Linux (`openvpn3-client`, see [Install](#install)) |
 | Runtime tools | `xdg-open`, and `xdg-desktop-portal` for the file dialog |
 | Keyring (optional) | a Secret Service provider (GNOME Keyring, KWallet, KeePassXC) to remember the PSK and password; without one they're kept in memory until the app closes |
@@ -153,7 +176,7 @@ cargo build --release
 
 With rustup, cargo uses the Rust version pinned in `rust-toolchain.toml` and installs it if needed.
 
-The binary is self-contained. When you connect to a FortiGate, it starts a second copy of itself as root (`pkexec archway-vpn --backend`).
+The binary is self-contained. When you connect to a FortiGate, it starts a second copy of itself as root (`pkexec archway-vpn --backend`). For SSL VPN, openconnect runs a third copy as its script (`archway-vpn --openconnect-script`).
 
 The packages install a polkit policy (`io.github.teadrinkingprogrammer.archwayvpn.backend`), so in your local, active session this needs no password, as with NetworkManager VPNs. Over SSH or from an inactive session, polkit still asks for an admin password. A build run from `target/` isn't covered by the policy and asks every time.
 
@@ -161,21 +184,23 @@ The packages install a polkit policy (`io.github.teadrinkingprogrammer.archwayvp
 |---|---|
 | `archway-vpn` | Start the GUI |
 | `archway-vpn --backend` | Internal: the privileged backend started by pkexec |
+| `archway-vpn --openconnect-script` | Internal: reports openconnect's tunnel settings to the backend |
 
 Set `ARCHWAY_BROWSER=<command>` to open the sign-in page with something other than `xdg-open`.
 
 ### Connection types
 
-Each connection has a type: the gateway it talks to, the tunnel protocol, and with that the VPN engine that runs it. There are two now:
+Each connection has a type: the gateway it talks to, the tunnel protocol, and with that the VPN engine that runs it. There are three now:
 
 | Type | Gateway and protocol | Sign-in | Engine | Code |
 |---|---|---|---|---|
 | FortiGate | FortiGate, IPsec IKEv2 | SAML SSO, username and password, or pre-shared key only | strongSwan, through the root backend | `backend.rs`, `charon.rs`, `saml.rs` |
+| FortiGate SSL VPN | FortiGate, SSL VPN tunnel mode | username and password, then MFA push or code | openconnect, as your user, set up by the root backend | `fortissl.rs`, `fortilogin.rs`, `openconnect.rs`, `ocscript.rs` |
 | Azure VPN | Azure VPN Gateway, OpenVPN over TCP | Microsoft Entra ID | OpenVPN® 3 Linux, over D-Bus as your user | `azure.rs`, `entra.rs`, `openvpn3.rs` |
 
 The sign-in method is a setting within a type: a FortiGate connection switches between SSO, username and password, and pre-shared key only in its editor.
 
-In the code (`src/config.rs`), a connection is a `Profile` holding its name, description, its secret (the FortiGate's pre-shared key or the Azure gateway's server secret, both in the keyring) and a `Vpn` value with the type's settings: `Vpn::FortiGate` or `Vpn::Azure`. A connection can't be two types at once. `Kind` lists the types for the New Connection dialog, with each type's name, a one-line summary, and whether its engine is installed (`Kind::missing_engine`, which gives the install command when it's not).
+In the code (`src/config.rs`), a connection is a `Profile` holding its name, description, its secret (the FortiGate's pre-shared key or the Azure gateway's server secret, both in the keyring) and a `Vpn` value with the type's settings: `Vpn::FortiGate`, `Vpn::FortiSsl` or `Vpn::Azure`. A connection can't be two types at once. `Kind` lists the types for the New Connection dialog, with each type's name, a one-line summary, and whether its engine is installed (`Kind::missing_engine`, which gives the install command when it's not).
 
 In a profile file, a `type` key names the type. FortiGate files have none, because they were written before there were other types:
 
@@ -189,7 +214,7 @@ root = "<SHA-1 of the root certificate>"
 
 A file with a `type` Archway doesn't know is reported at startup and left alone, like any other file it can't read.
 
-Each engine has its own package that only pulls the engine in: `archway-vpn-ipsec` (strongSwan) and `archway-vpn-openvpn` (OpenVPN® 3 Linux). The packages are named after the engine, not the vendor, so a later type that runs on an engine Archway already uses (Azure VPN over IKEv2 on strongSwan, say) needs no new package. The app checks for the engine before it creates or connects a connection of that type.
+Each engine has its own package that only pulls the engine in: `archway-vpn-ipsec` (strongSwan), `archway-vpn-openconnect` (openconnect) and `archway-vpn-openvpn` (OpenVPN® 3 Linux). The packages are named after the engine, not the vendor, so a later type that runs on an engine Archway already uses (Azure VPN over IKEv2 on strongSwan, say) needs no new package. The app checks for the engine before it creates or connects a connection of that type.
 
 To add a type:
 
@@ -240,6 +265,18 @@ The backend reports status events back to the GUI over stdout.
 - strongSwan's charon handles IKE, rekeying and the kernel IPsec SAs. It runs as a private instance with its own config and control socket, and stops when the backend exits.
 - Secrets (PSK, SSO token, password) reach the backend over a pipe and charon over its control socket. They never appear on a command line or in a file. The stdin pipe then acts as the control channel: a `disconnect` line, or EOF when the GUI exits or crashes, makes the backend clean up and exit.
 - If the backend dies without cleaning up (a crash, a kill), systemd does it: the backend runs in the transient scope `archway-vpn.scope`, and when that scope ends, the guard service `archway-vpn-cleanup.service` removes the interface, the routes and the IPv6 block with `ip`.
+
+#### FortiGate SSL VPN
+
+1. The GUI posts your username and password to the FortiGate's `/remote/logincheck`, as the web portal does.
+2. The FortiGate checks them over RADIUS (or LDAP, or its local users). With MFA push, it holds the answer until you approve. With a code, it answers with a prompt, and the GUI posts the code back.
+3. The FortiGate answers with a session cookie. The GUI notes the public key of the certificate it saw.
+4. The GUI hands the cookie and that key's pin to the backend over stdin. The password stays in the GUI.
+5. The backend creates the tun device archway0, owned by your user, and starts openconnect as your user on it. The cookie goes to openconnect on stdin, and `--servercert` makes it accept only the pinned key.
+6. openconnect starts the tunnel (TLS, and DTLS when the FortiGate offers it). Then it runs its script, which is Archway again: the script writes the address, DNS servers and split networks to a pipe the backend holds.
+7. The backend checks those values, then adds the address, routes and DNS (systemd-resolved). Then it switches to your user, as for IPsec.
+
+openconnect never runs as root. Disconnect stops it with SIGTERM, so it logs out of the FortiGate. If the backend dies, the kernel stops openconnect and systemd removes the interface and routes.
 
 #### Azure VPN
 
@@ -300,7 +337,7 @@ The GUI polls the session's status over D-Bus. OpenVPN® 3's services do the pri
 | `src/vici.rs` | strongSwan VICI client |
 | `src/net.rs` | checked value types (interface names, networks, DNS names, proposals, secrets) |
 | `src/netlink.rs` | kernel interface / address / route setup over netlink |
-| `src/resolved.rs` | full tunnel: route all DNS queries to the VPN (systemd-resolved, D-Bus) |
+| `src/resolved.rs` | VPN DNS through systemd-resolved (D-Bus): full-tunnel routing, and SSL VPN servers and domains |
 | `src/systemd.rs` | cleanup by systemd if the backend dies |
 | `src/privdrop.rs` | switch to the user with only CAP_NET_ADMIN and CAP_KILL |
 | `src/tunnel.rs` | tunnel plumbing and teardown |
@@ -309,6 +346,11 @@ The GUI polls the session's status over D-Bus. OpenVPN® 3's services do the pri
 | `src/azure.rs` | Azure VPN: profile import, OpenVPN config, connect sequence |
 | `src/entra.rs` | Microsoft Entra ID sign-in (authorization code with PKCE) |
 | `src/openvpn3.rs` | OpenVPN® 3 Linux client over D-Bus |
+| `src/fortissl.rs` | FortiGate SSL VPN: settings and connect sequence |
+| `src/fortilogin.rs` | FortiGate SSL VPN sign-in, MFA push and code prompts |
+| `src/openconnect.rs` | SSL VPN tunnel: openconnect as your user, tunnel setup in the backend |
+| `src/ocscript.rs` | openconnect's script: reports and checks the tunnel settings |
+| `src/view_ssl.rs` | FortiGate SSL VPN form and editor cards |
 
 ### Configuration and security
 
@@ -323,6 +365,7 @@ The GUI polls the session's status over D-Bus. OpenVPN® 3's services do the pri
 - The PSK and a saved password are not in these files. They're in your desktop keyring through the freedesktop Secret Service, as items labelled `Archway VPN: <connection> (PSK)` / `(password)`. Without a Secret Service they're kept in memory until the app closes.
 - A password is stored only if *Save password* is ticked; otherwise it stays in memory until the app closes.
 - The SSO token is single-use and never written to disk.
+- FortiGate SSL VPN: the password goes only to the FortiGate, from the GUI. The backend and openconnect get the session cookie, never the password. The cookie is never logged or written to disk. With *Verify the FortiGate's certificate* off, the sign-in accepts any certificate, but openconnect still accepts only the key the sign-in saw.
 - Azure VPN: the server secret (the OpenVPN tls-auth key) is in the keyring, as an item labelled `(PSK)`. The access token stays in memory and reaches OpenVPN® 3 only over D-Bus. Archway imports the OpenVPN config as single-use and not persistent, so OpenVPN® 3 doesn't write it (and the key in it) to disk. The log shows the token's length, never the token.
 - Azure VPN: the gateway's root certificate is the one in your distribution's trusted certificates whose SHA-1 fingerprint matches the profile. Archway ships no certificate, and doesn't use the copy of the root certificate in the Azure portal's zip (`Generic/VpnServerRoot.cer_0`): the distribution keeps its store up to date, and taking roots from one place, checked against the profile's fingerprint, leaves less to get wrong. The sign-in only goes to Microsoft's own sign-in hosts (`login.microsoftonline.com`, `login.microsoftonline.us`, `login.chinacloudapi.cn`), so a profile can't send your code to another site. The browser's callback must carry the random `state` Archway sent, and the code is useless without the PKCE verifier that never leaves the app.
 - The browser hands the SSO token to a listener on `127.0.0.1`. The FortiGate builds that callback URL, so it can't carry a secret of Archway's, and the listener can't fully prove the request is your login's. It refuses requests from other users' processes and requests a web page sends itself (scripts, forms, images, frames). A forged callback could still sign you in with someone else's account, so Archway shows which account you signed in with, and warns when it differs from the connection's previous login. The accounts are kept in `~/.local/state/archway-vpn/sso-users.json`.
