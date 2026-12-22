@@ -31,6 +31,51 @@ fn read_capped(r: impl Read, buf: &mut Vec<u8>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Read one HTTP response from `r`: up to the end its `Content-Length` or final chunk marks, or to EOF when it gives
+/// neither. A FortiGate keeps the connection open for about 30 s after its sign-in answer, despite our
+/// `Connection: close`, so reading to EOF waited that long. No more than `MAX_RESPONSE` bytes.
+fn read_response(mut r: impl Read, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    let mut chunk = [0u8; 16 * 1024];
+    while !response_complete(buf) {
+        let n = match r.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() as u64 > MAX_RESPONSE {
+            return Err(std::io::Error::other(format!(
+                "response larger than {} kB",
+                MAX_RESPONSE / 1024
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `buf` holds a whole response: headers, then as much body as they announce.
+fn response_complete(buf: &[u8]) -> bool {
+    let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+    let body = &buf[pos + 4..];
+    let header = |name: &str| {
+        head.lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim() == name)
+            .map(|(_, v)| v.trim().to_string())
+    };
+    if header("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
+        return body.starts_with(b"0\r\n\r\n") || body.ends_with(b"\r\n0\r\n\r\n");
+    }
+    match header("content-length").and_then(|v| v.parse::<usize>().ok()) {
+        Some(len) => body.len() >= len,
+        None => false, // the body ends with the connection
+    }
+}
+
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
@@ -377,7 +422,7 @@ fn https_request(
         .map_err(|e| format!("TLS: {e}"))?;
     tls.write_all(body).map_err(|e| format!("TLS: {e}"))?;
     let mut buf = Vec::new();
-    match read_capped(&mut tls, &mut buf) {
+    match read_response(&mut tls, &mut buf) {
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !buf.is_empty() => {} // no close_notify
         Err(e) => return Err(format!("TLS: {e}")),
@@ -388,6 +433,63 @@ fn https_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection that sends `data`, then hangs: a read past the response fails the test.
+    fn held_open(data: &'static [u8]) -> impl Read {
+        struct Hang;
+        impl Read for Hang {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "read past the response",
+                ))
+            }
+        }
+        data.chain(Hang)
+    }
+
+    #[test]
+    fn a_response_ends_at_its_content_length() {
+        let mut buf = Vec::new();
+        read_response(
+            held_open(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: SVPNCOOKIE=x\r\n\r\nret=1",
+            ),
+            &mut buf,
+        )
+        .unwrap();
+        assert!(buf.ends_with(b"ret=1"));
+    }
+
+    #[test]
+    fn a_chunked_response_ends_at_its_last_chunk() {
+        let mut buf = Vec::new();
+        read_response(
+            held_open(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nret=1\r\n0\r\n\r\n",
+            ),
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(split_http(&buf).unwrap().1, b"ret=1");
+        let mut empty = Vec::new();
+        read_response(
+            held_open(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+            &mut empty,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_response_without_a_length_ends_with_the_connection() {
+        let mut buf = Vec::new();
+        read_response(&b"HTTP/1.1 200 OK\r\n\r\nall of it"[..], &mut buf).unwrap();
+        assert!(buf.ends_with(b"all of it"));
+        assert!(!response_complete(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort"
+        ));
+        assert!(!response_complete(b"HTTP/1.1 200 OK\r\nContent-Le"));
+    }
 
     #[test]
     fn a_huge_chunk_size_ends_the_body() {
