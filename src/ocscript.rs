@@ -14,10 +14,11 @@ pub const SCRIPT_ARG: &str = "--openconnect-script";
 pub const FD_VAR: &str = "ARCHWAY_REPORT_FD";
 /// The descriptor the backend puts the pipe on in openconnect.
 pub const REPORT_FD: i32 = 3;
-/// Most split networks taken from one report.
-const MAX_SPLIT: usize = 256;
-/// Longest report line read.
-pub const MAX_LINE: usize = 64 * 1024;
+/// Most split networks taken from one report. FortiGates push one network per address object, so a few hundred is
+/// normal.
+const MAX_SPLIT: usize = 4096;
+/// Longest report line read: room for `MAX_SPLIT` networks at about 70 bytes each.
+pub const MAX_LINE: usize = 1024 * 1024;
 
 /// The variables the backend reads (openconnect's vpnc-script interface).
 const KEYS: [&str; 8] = [
@@ -143,6 +144,7 @@ fn split_networks<'a>(get: &dyn Fn(&str) -> Option<&'a str>, log: &dyn Fn(String
         ));
     }
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for i in 0..count.min(MAX_SPLIT) {
         let net = |part: &str| {
             get(&format!("CISCO_SPLIT_INC_{i}_{part}"))?
@@ -151,7 +153,7 @@ fn split_networks<'a>(get: &dyn Fn(&str) -> Option<&'a str>, log: &dyn Fn(String
         };
         match (net("ADDR"), net("MASK")) {
             (Some(a), Some(m)) => match Ipv4Net::from_netmask(a, m) {
-                Ok(n) if !out.contains(&n) => out.push(n),
+                Ok(n) if seen.insert(n) => out.push(n),
                 Ok(_) => {}
                 Err(e) => log(format!("ignoring split network {a} {m}: {e}")),
             },
@@ -241,6 +243,36 @@ mod tests {
             "CISCO_SPLIT_INC": "4000000000",
         }));
         assert!(parse(&l, &|_| {}).unwrap().1.unwrap().split.is_empty());
+    }
+
+    /// A FortiGate with one address object per host pushes hundreds of networks: all are kept, and a full report
+    /// fits in one line.
+    fn report_with(n: usize) -> String {
+        let mut m = serde_json::Map::new();
+        for (k, v) in [
+            ("reason", "connect"),
+            ("VPNGATEWAY", "198.51.100.7"),
+            ("INTERNAL_IP4_ADDRESS", "10.0.0.2"),
+        ] {
+            m.insert(k.into(), v.into());
+        }
+        m.insert("CISCO_SPLIT_INC".into(), n.to_string().into());
+        for i in 0..n {
+            let addr = format!("10.{}.{}.{}", i / 65536, (i / 256) % 256, i % 256);
+            m.insert(format!("CISCO_SPLIT_INC_{i}_ADDR"), addr.into());
+            m.insert(
+                format!("CISCO_SPLIT_INC_{i}_MASK"),
+                "255.255.255.255".into(),
+            );
+        }
+        serde_json::Value::Object(m).to_string()
+    }
+
+    #[test]
+    fn hundreds_of_split_networks_are_all_kept() {
+        let split = parse(&report_with(404), &|_| {}).unwrap().1.unwrap().split;
+        assert_eq!(split.len(), 404);
+        assert!(report_with(MAX_SPLIT).len() < MAX_LINE);
     }
 
     #[test]

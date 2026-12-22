@@ -55,7 +55,8 @@ enum Outcome {
     Refused,
     /// a 2FA web form (HTTP 401), which only a browser can fill in
     WebForm,
-    Unexpected(String),
+    /// the status line and the start of the body
+    Unexpected(String, String),
 }
 
 /// Sign in. `on_wait` is called when the FortiGate has the password and waits for the MFA approval; `ask_code` asks
@@ -106,7 +107,7 @@ pub fn login(
             }
             Outcome::Refused => return Err(refused()),
             Outcome::WebForm => return Err(web_form()),
-            Outcome::Unexpected(status) => return Err(unexpected(&status)),
+            Outcome::Unexpected(status, body) => return Err(unexpected(&status, &body)),
         }
     }
     Err(crate::diag(
@@ -175,7 +176,7 @@ fn outcome(head: &str, body: &[u8]) -> Outcome {
         // some FortiOS versions answer a refused login with 200 and ret=0
         "200" if text.starts_with("ret=0") => Outcome::Refused,
         "401" => Outcome::WebForm,
-        _ => Outcome::Unexpected(status),
+        _ => Outcome::Unexpected(status, snippet(&text)),
     }
 }
 
@@ -251,13 +252,33 @@ fn web_form() -> String {
     )
 }
 
-fn unexpected(status: &str) -> String {
+fn unexpected(status: &str, body: &str) -> String {
+    let note = match body {
+        "" => format!("it answered {status:?} with an empty body"),
+        b => format!("it answered {status:?}: {b:?}"),
+    };
     crate::diag(
         "error",
         "the FortiGate's answer to the sign-in wasn't understood",
-        &format!("it answered {status:?}"),
+        &note,
         "check that SSL VPN tunnel mode is on for this FortiGate and port; FortiOS 7.6.3 and newer removed it",
     )
+}
+
+/// The start of a body, on one line, for an error note. A sign-in answer carries no cookie values in its body.
+fn snippet(text: &str) -> String {
+    const MAX: usize = 160;
+    let flat: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    match flat.char_indices().nth(MAX) {
+        Some((i, _)) => format!("{}…", &flat[..i]),
+        None => flat,
+    }
 }
 
 fn changed_certificate() -> String {
@@ -344,12 +365,20 @@ mod tests {
         );
         assert_eq!(
             outcome("HTTP/1.1 404 Not Found\r\n", b""),
-            Outcome::Unexpected("HTTP/1.1 404 Not Found".into())
+            Outcome::Unexpected("HTTP/1.1 404 Not Found".into(), String::new())
         );
         assert_eq!(
             outcome("HTTP/1.1 200 OK\r\n", b"<html>portal</html>"),
-            Outcome::Unexpected("HTTP/1.1 200 OK".into())
+            Outcome::Unexpected("HTTP/1.1 200 OK".into(), "<html>portal</html>".into())
         );
+    }
+
+    #[test]
+    fn a_snippet_is_one_short_line() {
+        assert_eq!(snippet("  ret=1,\r\n redir=/x \t"), "ret=1, redir=/x");
+        let long = snippet(&"a".repeat(500));
+        assert_eq!(long.chars().count(), 161);
+        assert!(long.ends_with('…'));
     }
 
     #[test]
