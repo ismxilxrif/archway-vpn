@@ -690,6 +690,89 @@ impl FromStr for LocalId {
     }
 }
 
+/// FortiGate SSL VPN realm (the `?realm=` of the login URL): 1-64 letters, digits, `.`, `_` or `-`. FortiOS allows
+/// more, but realm names are URL path segments in practice, and this keeps them safe in a form body unescaped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Realm(String);
+
+impl FromStr for Realm {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let ok = (1..=64).contains(&s.len())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if ok {
+            Ok(Self(s.into()))
+        } else {
+            Err("Use 1 to 64 letters, digits, ., _ or -.".into())
+        }
+    }
+}
+
+/// SHA-256 of a certificate's public key (SubjectPublicKeyInfo), the pin openconnect's `--servercert` takes as
+/// `pin-sha256:<base64>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SpkiPin(pub [u8; 32]);
+
+const PIN_PREFIX: &str = "pin-sha256:";
+
+impl FromStr for SpkiPin {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        s.strip_prefix(PIN_PREFIX)
+            .and_then(|b| data_encoding::BASE64.decode(b.as_bytes()).ok())
+            .and_then(|v| v.try_into().ok())
+            .map(Self)
+            .ok_or_else(|| format!("A certificate pin is {PIN_PREFIX} and 44 base64 characters."))
+    }
+}
+
+impl fmt::Display for SpkiPin {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{PIN_PREFIX}{}", data_encoding::BASE64.encode(&self.0))
+    }
+}
+
+/// A FortiGate SSL VPN session cookie (the value of `SVPNCOOKIE`): 1-4096 printable ASCII characters without spaces,
+/// `;` or `,`, so it can't break out of the `SVPNCOOKIE=<value>` line openconnect reads on stdin. Never shown.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SessionCookie(Secret);
+
+impl SessionCookie {
+    pub fn expose(&self) -> &str {
+        self.0.expose()
+    }
+}
+
+impl TryFrom<String> for SessionCookie {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        let ok = (1..=4096).contains(&s.len())
+            && s.chars()
+                .all(|c| ('!'..='~').contains(&c) && c != ';' && c != ',');
+        if ok {
+            Secret::new(s).map(Self)
+        } else {
+            Err("The session cookie isn't one the FortiGate would send.".into())
+        }
+    }
+}
+
+impl From<SessionCookie> for String {
+    fn from(c: SessionCookie) -> String {
+        c.expose().to_string()
+    }
+}
+
+impl fmt::Debug for SessionCookie {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// Profile description: one line, no control characters, at most 200 characters. Only shown locally, so any script.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -969,7 +1052,9 @@ string_type!(
     Guid,
     AzureGateway,
     Tenant,
-    CertPin
+    CertPin,
+    Realm,
+    SpkiPin
 );
 
 /// serde for `Username` and `LocalId`: older versions wrote what was typed, spaces around it included, and trimmed it
@@ -1015,7 +1100,15 @@ macro_rules! display_inner {
         }
     )*};
 }
-display_inner!(IfName, DnsName, Username, LocalId, Description, ProfileName);
+display_inner!(
+    IfName,
+    DnsName,
+    Username,
+    LocalId,
+    Description,
+    ProfileName,
+    Realm
+);
 
 impl fmt::Display for Ipv4Net {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -1607,5 +1700,36 @@ mod tests {
             );
         }
         assert!("Büro Utrecht 😀".parse::<ProfileName>().is_ok());
+    }
+
+    #[test]
+    fn realms_and_certificate_pins() {
+        assert_eq!(
+            "staff-vpn_2.a".parse::<Realm>().unwrap().to_string(),
+            "staff-vpn_2.a"
+        );
+        for bad in ["", "a b", "a&b=c", "x/y", &"r".repeat(65)] {
+            assert!(bad.parse::<Realm>().is_err(), "{bad:?}");
+        }
+        let pin = SpkiPin([7; 32]);
+        let text = pin.to_string();
+        assert!(
+            text.starts_with("pin-sha256:") && text.len() == 11 + 44,
+            "{text}"
+        );
+        assert_eq!(text.parse::<SpkiPin>(), Ok(pin));
+        for bad in ["", "sha256:abcd", "pin-sha256:", "pin-sha256:AAAA"] {
+            assert!(bad.parse::<SpkiPin>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn session_cookies_are_one_token_and_never_shown() {
+        let c = SessionCookie::try_from("AbC+/=9_-".to_string()).unwrap();
+        assert_eq!(c.expose(), "AbC+/=9_-");
+        assert_eq!(format!("{c:?}"), "<redacted>");
+        for bad in ["", "a b", "a;b", "a,b", "a\nb", &"x".repeat(4097)] {
+            assert!(SessionCookie::try_from(bad.to_string()).is_err(), "{bad:?}");
+        }
     }
 }

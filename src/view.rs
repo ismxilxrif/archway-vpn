@@ -9,6 +9,9 @@ use crate::*;
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 
 /// A connection in the list.
+#[path = "view_ssl.rs"]
+mod ssl;
+
 const ROW_HEIGHT: f32 = 58.0;
 /// Where the name and gateway start, right of the plug icon.
 const ROW_TEXT_X: f32 = 44.0;
@@ -415,6 +418,7 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 12.0;
                             footer = Some(match nc.kind {
                                 Kind::FortiGateIkev2 => fortigate_form(ui, nc),
+                                Kind::FortiGateSsl => ssl::new_form(ui, nc),
                                 Kind::AzureOpenvpn => azure_form(ui, nc),
                             });
                         });
@@ -832,6 +836,12 @@ impl App {
                 ));
             }
         }
+        if self.state == State::Authenticating
+            && self.cfg.profiles[self.profile_connected].vpn.kind() == Kind::FortiGateSsl
+        {
+            self.mfa_banner(ui);
+            return;
+        }
         if self.state == State::Authenticating && !self.info.saml_url.is_empty() {
             theme::banner(ui, BannerKind::Info, icon::LOG_IN, |ui| {
                 ui.label(theme::title(ui, "Finish signing in in your browser.", 16.0));
@@ -888,6 +898,45 @@ impl App {
             theme::banner(ui, BannerKind::Warning, icon::HOURGLASS, |ui| {
                 ui.label(RichText::new(msg).color(t.text));
             });
+        }
+    }
+
+    /// SSL VPN sign-in: approve the push, or type the code the FortiGate asks for.
+    fn mfa_banner(&mut self, ui: &mut Ui) {
+        let t = theme::tokens(ui);
+        let mut answer = None;
+        match &mut self.info.code_prompt {
+            None => theme::banner(ui, BannerKind::Info, icon::LOG_IN, |ui| {
+                ui.label(theme::title(ui, "Approve the sign-in on your phone.", 16.0));
+                ui.label(
+                    RichText::new("The FortiGate checked your password and sent the MFA request. It waits up to two minutes for your approval.")
+                        .color(t.secondary),
+                );
+            }),
+            Some((prompt, code)) => theme::banner(ui, BannerKind::Info, icon::LOG_IN, |ui| {
+                ui.label(theme::title(ui, "The FortiGate asks for a code.", 16.0));
+                ui.add(egui::Label::new(RichText::new(prompt.as_str()).color(t.secondary)).wrap());
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(code)
+                            .hint_text("123456")
+                            .desired_width(160.0),
+                    );
+                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let send =
+                        theme::solid(ui, !code.trim().is_empty(), Tone::Primary, "", "Send Code");
+                    if (send.clicked() || entered) && !code.trim().is_empty() {
+                        answer = Some(true);
+                    }
+                    if theme::quiet(ui, icon::X, "Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            }),
+        };
+        if let Some(submit) = answer {
+            self.answer_code(submit);
         }
     }
 
@@ -1001,6 +1050,7 @@ impl App {
         let keyring_warning = self.keyring_warning.as_deref();
         match vpn {
             Vpn::Azure(az) => azure_card(ui, az, psk.is_empty(), keyring_warning),
+            Vpn::FortiSsl(f) => ssl::editor(ui, drafts, &owner, f, keyring_warning, fix, scroll),
             Vpn::FortiGate(f) => {
                 connection_card(ui, drafts, &owner, f, psk, keyring_warning, fix, scroll);
                 sign_in_card(ui, drafts, &owner, f, fix, scroll);
@@ -1110,6 +1160,7 @@ fn kind_row(ui: &mut Ui, kind: Kind, selected: bool, missing: bool) -> egui::Res
             ui.horizontal_top(|ui| {
                 let icon = match kind {
                     Kind::FortiGateIkev2 => icon::SHIELD,
+                    Kind::FortiGateSsl => icon::LOCK,
                     Kind::AzureOpenvpn => icon::CLOUD,
                 };
                 ui.label(theme::glyph(ui, icon, 18.0, t.secondary));
@@ -1682,38 +1733,41 @@ fn advanced_cards(ui: &mut Ui, drafts: &mut Drafts, owner: &DraftOwner, p: &mut 
             }
         },
     );
+    network_card(ui, drafts, owner, &mut p.network);
+}
 
-    let routing = match p.network.route_mode {
+/// Routing, DNS, IPv6, interface name and MTU, folded; the same for every type that runs its own tunnel.
+fn network_card(ui: &mut Ui, drafts: &mut Drafts, owner: &DraftOwner, n: &mut config::Network) {
+    let key = |f: Field| (owner.clone(), f);
+    let has =
+        |drafts: &Drafts, fields: &[Field]| fields.iter().any(|f| drafts.error(&key(*f)).is_some());
+    let routing = match n.route_mode {
         RouteMode::Gateway => "routes from the FortiGate",
         RouteMode::Full => "all traffic",
         RouteMode::Custom => "only listed networks",
     };
-    let custom = p.network.route_mode == RouteMode::Custom;
+    let custom = n.route_mode == RouteMode::Custom;
     let net_marked = has(drafts, &[Field::IfName])
-        || (custom && (p.network.custom_routes.is_empty() || has(drafts, &[Field::CustomRoutes])));
+        || (custom && (n.custom_routes.is_empty() || has(drafts, &[Field::CustomRoutes])));
     theme::fold_card(
         ui,
         "Network",
-        &format!("{routing} · {}", p.network.ifname),
+        &format!("{routing} · {}", n.ifname),
         net_marked,
         |ui| {
             ui.label(theme::caption(ui, "Routing"));
             ui.radio_value(
-                &mut p.network.route_mode,
+                &mut n.route_mode,
                 RouteMode::Gateway,
                 "As pushed by the FortiGate",
             );
             ui.radio_value(
-                &mut p.network.route_mode,
+                &mut n.route_mode,
                 RouteMode::Full,
                 "All traffic through the VPN",
             );
-            ui.radio_value(
-                &mut p.network.route_mode,
-                RouteMode::Custom,
-                "Only these networks:",
-            );
-            if p.network.route_mode == RouteMode::Custom {
+            ui.radio_value(&mut n.route_mode, RouteMode::Custom, "Only these networks:");
+            if n.route_mode == RouteMode::Custom {
                 ui.horizontal(|ui| {
                     ui.add_space(26.0);
                     ui.vertical(|ui| {
@@ -1727,7 +1781,7 @@ fn advanced_cards(ui: &mut Ui, drafts: &mut Drafts, owner: &DraftOwner, p: &mut 
                             ui,
                             drafts,
                             key(Field::CustomRoutes),
-                            &mut p.network.custom_routes,
+                            &mut n.custom_routes,
                             look,
                             |v| {
                                 v.iter()
@@ -1738,21 +1792,17 @@ fn advanced_cards(ui: &mut Ui, drafts: &mut Drafts, owner: &DraftOwner, p: &mut 
                             Ipv4Net::parse_list,
                         );
                         // the text's own error first, else "enter at least one", in the one slot
-                        let empty = p
-                            .network
-                            .custom_routes
-                            .is_empty()
-                            .then_some(config::NO_ROUTES);
+                        let empty = n.custom_routes.is_empty().then_some(config::NO_ROUTES);
                         form::warning_slot(ui, drafts.error(&key(Field::CustomRoutes)).or(empty));
                     });
                 });
             }
             ui.checkbox(
-                &mut p.network.set_dns,
+                &mut n.set_dns,
                 "Use DNS servers from the VPN (systemd-resolved)",
             );
             ui.checkbox(
-                &mut p.network.block_ipv6,
+                &mut n.block_ipv6,
                 "Block IPv6 while all traffic goes through the VPN",
             );
             ui.add_space(4.0);
@@ -1763,7 +1813,7 @@ fn advanced_cards(ui: &mut Ui, drafts: &mut Drafts, owner: &DraftOwner, p: &mut 
                     220.0,
                     drafts,
                     key(Field::IfName),
-                    &mut p.network.ifname,
+                    &mut n.ifname,
                     Look {
                         width: Some(220.0),
                         monospace: true,
@@ -1771,7 +1821,7 @@ fn advanced_cards(ui: &mut Ui, drafts: &mut Drafts, owner: &DraftOwner, p: &mut 
                     },
                 );
                 form::column(ui, 160.0, "MTU", |ui| {
-                    (ranged(ui, &mut p.network.mtu, Mtu::RANGE, "MTU"), None)
+                    (ranged(ui, &mut n.mtu, Mtu::RANGE, "MTU"), None)
                 });
             });
         },

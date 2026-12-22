@@ -1,7 +1,7 @@
 //! PSK and password storage in the desktop keyring (freedesktop Secret Service).
 //! The settings files never hold secrets; without a Secret Service they only live in memory.
 
-use crate::config::{Config, Profile, Vpn};
+use crate::config::{Config, Profile};
 use crate::diag;
 use secret_service::blocking::{Collection, SecretService};
 use secret_service::{EncryptionType, Error};
@@ -82,25 +82,25 @@ impl std::fmt::Debug for Op {
 fn stored(p: &Profile, kind: Kind) -> &str {
     match (kind, &p.vpn) {
         (Kind::Psk, _) => &p.psk,
-        (Kind::Password, Vpn::FortiGate(f)) if f.auth.save_password => &f.auth.password,
-        (Kind::Password, _) => "",
+        (Kind::Password, _) => p
+            .auth()
+            .filter(|a| a.save_password)
+            .map_or("", |a| a.password.as_str()),
     }
 }
 
 /// The profile's field for `kind`; None: its type has no such secret (an Azure connection has no password).
 fn field_ref(p: &Profile, kind: Kind) -> Option<&String> {
-    match (kind, &p.vpn) {
-        (Kind::Psk, _) => Some(&p.psk),
-        (Kind::Password, Vpn::FortiGate(f)) => Some(&f.auth.password),
-        (Kind::Password, Vpn::Azure(_)) => None,
+    match kind {
+        Kind::Psk => Some(&p.psk),
+        Kind::Password => p.auth().map(|a| &a.password),
     }
 }
 
 fn field(p: &mut Profile, kind: Kind) -> Option<&mut String> {
-    match (kind, &mut p.vpn) {
-        (Kind::Psk, _) => Some(&mut p.psk),
-        (Kind::Password, Vpn::FortiGate(f)) => Some(&mut f.auth.password),
-        (Kind::Password, Vpn::Azure(_)) => None,
+    match kind {
+        Kind::Psk => Some(&mut p.psk),
+        Kind::Password => p.auth_mut().map(|a| &mut a.password),
     }
 }
 
@@ -183,11 +183,10 @@ pub fn apply(
                                 {
                                     *nf = of.clone();
                                 }
-                                if let (Vpn::FortiGate(nf), Vpn::FortiGate(of)) =
-                                    (&mut n.vpn, &o.vpn)
+                                if let (Some(na), Some(oa)) = (n.auth_mut(), o.auth())
                                     && *kind == Kind::Password
                                 {
-                                    nf.auth.save_password = of.auth.save_password;
+                                    na.save_password = oa.save_password;
                                 }
                             }
                         }
@@ -225,7 +224,7 @@ pub fn fill(store: &dyn SecretStore, cfg: &mut Config) -> Vec<String> {
 /// `fill` for a single profile.
 pub fn fill_profile(store: &dyn SecretStore, p: &mut Profile) -> Vec<String> {
     let mut errors = Vec::new();
-    let kinds: &[Kind] = if p.fortigate().is_some_and(|f| f.auth.save_password) {
+    let kinds: &[Kind] = if p.auth().is_some_and(|a| a.save_password) {
         &[Kind::Psk, Kind::Password]
     } else {
         &[Kind::Psk]

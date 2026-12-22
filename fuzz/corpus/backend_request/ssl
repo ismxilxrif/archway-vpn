@@ -1,0 +1,1 @@
+{"FortiSsl":{"gateway":"vpn.example.com","port":10443,"cookie":"AbC123==","pin":"pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","dtls":true,"ifname":"archway0","mtu":1400,"routes":"Gateway","block_ipv6":true,"set_dns":true,"verbose":false}}

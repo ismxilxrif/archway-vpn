@@ -78,18 +78,21 @@ pub struct Profile {
 pub enum Kind {
     /// FortiGate, IPsec IKEv2 on strongSwan (backend.rs)
     FortiGateIkev2,
+    /// FortiGate, SSL VPN tunnel mode on openconnect (fortissl.rs, openconnect.rs)
+    FortiGateSsl,
     /// Azure VPN Gateway, OpenVPN on OpenVPN 3 Linux, Microsoft Entra ID sign-in (azure.rs)
     AzureOpenvpn,
 }
 
 impl Kind {
     /// In the order the New Connection dialog lists them.
-    pub const ALL: [Kind; 2] = [Kind::FortiGateIkev2, Kind::AzureOpenvpn];
+    pub const ALL: [Kind; 3] = [Kind::FortiGateIkev2, Kind::FortiGateSsl, Kind::AzureOpenvpn];
 
     /// The `type` key in a profile file.
     fn id(self) -> &'static str {
         match self {
             Kind::FortiGateIkev2 => "fortigate-ikev2",
+            Kind::FortiGateSsl => "fortigate-ssl",
             Kind::AzureOpenvpn => "azure-openvpn",
         }
     }
@@ -97,6 +100,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::FortiGateIkev2 => "FortiGate",
+            Kind::FortiGateSsl => "FortiGate SSL VPN",
             Kind::AzureOpenvpn => "Azure VPN",
         }
     }
@@ -105,6 +109,7 @@ impl Kind {
     pub fn summary(self) -> &'static str {
         match self {
             Kind::FortiGateIkev2 => "IPsec IKEv2 · SSO, password or PSK",
+            Kind::FortiGateSsl => "SSL VPN · password and MFA",
             Kind::AzureOpenvpn => "OpenVPN · Microsoft Entra ID",
         }
     }
@@ -116,6 +121,9 @@ impl Kind {
             Kind::FortiGateIkev2 => crate::charon::charon_binary()
                 .is_none()
                 .then(crate::charon::install_hint),
+            Kind::FortiGateSsl => crate::openconnect::binary()
+                .is_none()
+                .then(crate::openconnect::install_hint),
             Kind::AzureOpenvpn => crate::openvpn3::OpenVpn3::connect().err(),
         }
     }
@@ -126,6 +134,7 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Vpn {
     FortiGate(FortiGate),
+    FortiSsl(crate::fortissl::FortiSsl),
     Azure(crate::azure::Azure),
 }
 
@@ -133,6 +142,7 @@ impl Vpn {
     pub fn kind(&self) -> Kind {
         match self {
             Vpn::FortiGate(_) => Kind::FortiGateIkev2,
+            Vpn::FortiSsl(_) => Kind::FortiGateSsl,
             Vpn::Azure(_) => Kind::AzureOpenvpn,
         }
     }
@@ -154,6 +164,11 @@ impl Serialize for Vpn {
         }
         match self {
             Vpn::FortiGate(f) => f.serialize(s),
+            Vpn::FortiSsl(f) => Typed {
+                r#type: Kind::FortiGateSsl.id(),
+                settings: f,
+            }
+            .serialize(s),
             Vpn::Azure(a) => Typed {
                 r#type: Kind::AzureOpenvpn.id(),
                 settings: a,
@@ -275,7 +290,7 @@ fn esp_proposals<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Proposal>
 }
 
 /// An optional text setting. Older versions wrote a cleared field as `""`: an empty (or blank) string is not set.
-fn empty_as_none<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+pub fn empty_as_none<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: TryFrom<String, Error = String>,
@@ -376,7 +391,32 @@ impl Profile {
     pub fn fortigate(&self) -> Option<&FortiGate> {
         match &self.vpn {
             Vpn::FortiGate(f) => Some(f),
+            Vpn::FortiSsl(_) | Vpn::Azure(_) => None,
+        }
+    }
+
+    /// The username and password, for the types that sign in with them.
+    pub fn auth(&self) -> Option<&Auth> {
+        match &self.vpn {
+            Vpn::FortiGate(f) => Some(&f.auth),
+            Vpn::FortiSsl(f) => Some(&f.auth),
             Vpn::Azure(_) => None,
+        }
+    }
+
+    pub fn auth_mut(&mut self) -> Option<&mut Auth> {
+        match &mut self.vpn {
+            Vpn::FortiGate(f) => Some(&mut f.auth),
+            Vpn::FortiSsl(f) => Some(&mut f.auth),
+            Vpn::Azure(_) => None,
+        }
+    }
+
+    /// The settings a new connection of this type starts with: what Save leaves out of its file.
+    pub fn defaults(&self) -> Profile {
+        match &self.vpn {
+            Vpn::FortiSsl(_) => Profile::new(Vpn::FortiSsl(Default::default())),
+            Vpn::FortiGate(_) | Vpn::Azure(_) => Profile::default(),
         }
     }
 
@@ -385,7 +425,7 @@ impl Profile {
     pub fn fg(&mut self) -> &mut FortiGate {
         match &mut self.vpn {
             Vpn::FortiGate(f) => f,
-            Vpn::Azure(_) => panic!("not a FortiGate connection"),
+            _ => panic!("not a FortiGate connection"),
         }
     }
 
@@ -396,6 +436,7 @@ impl Profile {
                 .gateway
                 .as_ref()
                 .map_or_else(String::new, ToString::to_string),
+            Vpn::FortiSsl(f) => f.gateway_text(),
             Vpn::Azure(a) => a.gateway.to_string(),
         }
     }
@@ -406,6 +447,7 @@ impl Profile {
             Vpn::FortiGate(f) if f.sso.enabled => "SSO",
             Vpn::FortiGate(f) if f.auth.mode == UserAuth::Eap => "username and password",
             Vpn::FortiGate(_) => "pre-shared key only",
+            Vpn::FortiSsl(_) => "username and password, then MFA",
             Vpn::Azure(_) => "Microsoft Entra ID",
         }
     }
@@ -421,9 +463,11 @@ impl Profile {
 
     /// What must be fixed before this profile can be saved or used, beyond what its field types already guarantee.
     pub fn problems(&self) -> Vec<&'static str> {
-        self.fortigate()
-            .map(FortiGate::problems)
-            .unwrap_or_default()
+        match &self.vpn {
+            Vpn::FortiGate(f) => f.problems(),
+            Vpn::FortiSsl(f) => f.network.problems(),
+            Vpn::Azure(_) => vec![],
+        }
     }
 }
 
@@ -442,10 +486,18 @@ impl FortiGate {
         if self.esp.pfs && self.esp.dh_groups.is_empty() {
             v.push(NO_PFS_DH_GROUP);
         }
-        if self.network.route_mode == RouteMode::Custom && self.network.custom_routes.is_empty() {
-            v.push(NO_ROUTES);
-        }
+        v.extend(self.network.problems());
         v
+    }
+}
+
+impl Network {
+    fn problems(&self) -> Vec<&'static str> {
+        if self.route_mode == RouteMode::Custom && self.custom_routes.is_empty() {
+            vec![NO_ROUTES]
+        } else {
+            vec![]
+        }
     }
 }
 
@@ -597,6 +649,23 @@ pub fn config_path() -> PathBuf {
 
 /// TOML of `v` without the keys whose value equals the default, at any depth, and without tables left empty.
 pub fn sparse<T: Serialize + Default>(v: &T) -> String {
+    sparse_with(v, table(&T::default()))
+}
+
+/// A profile's file text: `sparse` against the defaults of its own type. The `type` key always stays: it says which
+/// type the rest belongs to.
+pub fn profile_text(p: &Profile) -> String {
+    let mut d = table(&p.defaults());
+    d.remove("type");
+    sparse_with(p, d)
+}
+
+fn table<T: Serialize>(v: &T) -> toml::Table {
+    toml::Table::try_from(v).expect("settings serialize to a TOML table")
+}
+
+/// TOML of `v` without the keys whose value equals the one in `d`.
+fn sparse_with<T: Serialize>(v: &T, d: toml::Table) -> String {
     fn prune(t: &mut toml::Table, d: &toml::Table) {
         t.retain(|k, v| match (v, d.get(k)) {
             (toml::Value::Table(t), Some(toml::Value::Table(d))) => {
@@ -606,11 +675,8 @@ pub fn sparse<T: Serialize + Default>(v: &T) -> String {
             (v, d) => d != Some(v),
         });
     }
-    let mut t = toml::Table::try_from(v).expect("settings serialize to a TOML table");
-    prune(
-        &mut t,
-        &toml::Table::try_from(T::default()).expect("settings serialize to a TOML table"),
-    );
+    let mut t = table(v);
+    prune(&mut t, &d);
     toml::to_string(&t).expect("a TOML table serializes")
 }
 
@@ -618,7 +684,7 @@ pub fn sparse<T: Serialize + Default>(v: &T) -> String {
 /// `custom_routes = ""`, or defaults written out). Comments and key order don't count: those files are left alone.
 fn is_outdated(path: &Path, p: &Profile) -> bool {
     let table = |s: &str| toml::from_str::<toml::Table>(s).ok();
-    std::fs::read_to_string(path).is_ok_and(|text| table(&text) != table(&sparse(p)))
+    std::fs::read_to_string(path).is_ok_and(|text| table(&text) != table(&profile_text(p)))
 }
 
 /// A profile file's settings; id and name are left for the caller. The `type` key picks the type, then the type's
@@ -649,6 +715,7 @@ pub fn parse_profile(s: &str) -> Result<Profile, String> {
     };
     let vpn = match kind {
         Kind::FortiGateIkev2 => Vpn::FortiGate(toml::from_str(s).map_err(err)?),
+        Kind::FortiGateSsl => Vpn::FortiSsl(toml::from_str(s).map_err(err)?),
         Kind::AzureOpenvpn => Vpn::Azure(toml::from_str(s).map_err(err)?),
     };
     Ok(Profile {
@@ -923,10 +990,10 @@ impl Config {
             c.outdated.clear();
             c.load_errors.clear();
             for p in &mut c.profiles {
-                if let Vpn::FortiGate(f) = &mut p.vpn
-                    && !f.auth.save_password
+                if let Some(a) = p.auth_mut()
+                    && !a.save_password
                 {
-                    f.auth.password.clear();
+                    a.password.clear();
                 }
             }
             c
@@ -946,7 +1013,7 @@ impl Config {
         for p in &self.profiles {
             let path = paths.profile_file(p.name.as_str());
             if !(saved.profiles.contains(p) && path.exists()) || self.outdated.contains(&p.id) {
-                write_private(&path, sparse(p).as_bytes())?;
+                write_private(&path, profile_text(p).as_bytes())?;
             }
         }
         let state = StateFile {
@@ -1498,7 +1565,7 @@ mod tests {
         );
         let e = parse_profile("type = \"wireguard\"\n").unwrap_err();
         assert!(
-            e.contains("Unknown connection type \"wireguard\". Archway knows fortigate-ikev2, azure-openvpn."),
+            e.contains("Unknown connection type \"wireguard\". Archway knows fortigate-ikev2, fortigate-ssl, azure-openvpn."),
             "{e}"
         );
         assert!(parse_profile("type = 1\n").unwrap_err().contains("type"));

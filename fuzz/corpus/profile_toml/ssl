@@ -1,0 +1,11 @@
+type = "fortigate-ssl"
+gateway = "vpn.example.com"
+port = 10443
+realm = "staff"
+dtls = false
+
+[auth]
+username = "jane"
+
+[network]
+route_mode = "Full"

@@ -11,10 +11,14 @@ mod config;
 mod diag;
 mod entra;
 mod form;
+mod fortilogin;
+mod fortissl;
 mod glide;
 mod keyring;
 mod net;
 mod netlink;
+mod ocscript;
+mod openconnect;
 mod openvpn3;
 mod privdrop;
 mod protocol;
@@ -74,11 +78,13 @@ impl State {
             State::Idle => "Disconnected",
             State::Authenticating => match kind {
                 Kind::FortiGateIkev2 => "Waiting for SSO login in your browser…",
+                Kind::FortiGateSsl => "Signing in… approve the MFA request on your phone",
                 Kind::AzureOpenvpn => "Waiting for the Microsoft sign-in in your browser…",
             },
             State::Elevating => "Waiting for root authorization…",
             State::Negotiating => match kind {
                 Kind::FortiGateIkev2 => "Negotiating IKEv2…",
+                Kind::FortiGateSsl => "Starting the SSL VPN tunnel…",
                 Kind::AzureOpenvpn => "Connecting to the Azure VPN gateway…",
             },
             State::Connected => "Connected",
@@ -98,6 +104,8 @@ struct TunnelInfo {
     routes: Vec<Ipv4Net>,
     full_tunnel: bool,
     saml_url: String,
+    /// SSL VPN: the FortiGate's code prompt while it waits for a code, and what's typed
+    code_prompt: Option<(String, String)>,
 }
 
 struct App {
@@ -196,6 +204,22 @@ impl NewConnection {
             ..Profile::new(Vpn::FortiGate(FortiGate {
                 gateway,
                 ..FortiGate::default()
+            }))
+        })
+    }
+
+    /// The FortiGate SSL VPN connection typed in, or why it can't be added.
+    fn forti_ssl(&self) -> Result<Profile, String> {
+        let name = self.name.parse::<ProfileName>()?;
+        let gateway = match self.gateway.trim() {
+            "" => None,
+            g => Some(g.parse::<net::Host>()?),
+        };
+        Ok(Profile {
+            name,
+            ..Profile::new(Vpn::FortiSsl(fortissl::FortiSsl {
+                gateway,
+                ..Default::default()
             }))
         })
     }
@@ -542,6 +566,15 @@ impl App {
         self.session = Some(Session::start(&self.cfg, &p, self.tx.clone(), ctx.clone()));
     }
 
+    /// Send the typed code (Some) or cancel the sign-in (None) for the open code prompt.
+    fn answer_code(&mut self, submit: bool) {
+        if let Some((_, code)) = self.info.code_prompt.take()
+            && let Some(s) = &self.session
+        {
+            s.answer_code(submit.then_some(code));
+        }
+    }
+
     fn disconnect(&mut self) {
         if let Some(s) = &self.session {
             s.disconnect();
@@ -590,7 +623,13 @@ impl App {
                 self.info.username = username;
                 self.want_attention = true;
             }
-            BackendEvent::IkeStart { .. } => self.state = State::Negotiating,
+            BackendEvent::IkeStart { .. } | BackendEvent::SslStart { .. } => {
+                self.state = State::Negotiating
+            }
+            BackendEvent::CodeNeeded { prompt } => {
+                self.info.code_prompt = Some((prompt, String::new()));
+                self.want_attention = true;
+            }
             BackendEvent::TunnelUp {
                 ifname,
                 ip,
@@ -611,6 +650,7 @@ impl App {
             BackendEvent::Error { message } => self.error = Some(connect_error(message)),
             // nothing to show: the state already says it, or Finished follows
             BackendEvent::SamlStart
+            | BackendEvent::MfaWait
             | BackendEvent::Established { .. }
             | BackendEvent::Disconnected => {}
         }
@@ -764,6 +804,7 @@ fn main() -> eframe::Result<()> {
             return Ok(());
         }
         Some("--backend") => std::process::exit(backend::privileged_main()),
+        Some(ocscript::SCRIPT_ARG) => std::process::exit(ocscript::script_main()),
         _ => {}
     }
     // RUST_LOG=info/debug shows renderer / windowing backend diagnostics (eframe, egui_glow, winit, glutin)

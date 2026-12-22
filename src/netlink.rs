@@ -22,6 +22,8 @@ use std::num::NonZeroU32;
 pub const RT_PROTO: u8 = 233;
 /// xfrm interface id shared by the interface and charon's SAs/policies.
 pub const IF_ID: u32 = 0x5a17;
+/// The alias of our tun devices (SSL VPN), so `purge` finds them again after a crash.
+pub const TUN_ALIAS: &str = "archway-vpn";
 
 /// A kernel interface index. Only this module makes one, from a lookup or from a link it just created, so it named a
 /// real interface when it was made.
@@ -65,9 +67,10 @@ fn get_link(name: &IfName) -> Result<Option<LinkMessage>, String> {
     })
 }
 
-/// Whether `l` is an xfrm interface bound to our `IF_ID`, i.e. one we created.
+/// Whether `l` is one we created: an xfrm interface bound to our `IF_ID`, or a tun device with our alias.
 fn is_ours(l: &LinkMessage) -> bool {
     l.attributes.iter().any(|a| match a {
+        LinkAttribute::IfAlias(alias) => alias == TUN_ALIAS,
         LinkAttribute::LinkInfo(info) => {
             info.contains(&LinkInfo::Kind(InfoKind::Xfrm))
                 && info
@@ -94,6 +97,81 @@ pub fn add_xfrm_link(name: &IfName) -> Result<IfIndex, String> {
             .await
     })?;
     link_index(name)?.ok_or_else(|| format!("interface {name} vanished right after creating it"))
+}
+
+/// Create the persistent tun device `name`, owned by `owner` so openconnect can open it without root; returns its
+/// index.
+pub fn add_tun_link(name: &IfName, owner: u32) -> Result<IfIndex, String> {
+    tun::create_persistent(name, owner)?;
+    let index = link_index(name)?
+        .ok_or_else(|| format!("interface {name} vanished right after creating it"))?;
+    let alias = LinkUnspec::new_with_index(index.get())
+        .append_extra_attribute(LinkAttribute::IfAlias(TUN_ALIAS.into()))
+        .build();
+    if let Err(e) = with_handle(async |h| h.link().set(alias).execute().await) {
+        let _ = del_link(index);
+        return Err(format!("naming interface {name}: {e}"));
+    }
+    Ok(index)
+}
+
+/// The tun ioctls (linux/if_tun.h). netlink can't make a persistent tun device with an owner, only this can.
+mod tun {
+    use crate::net::IfName;
+
+    const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
+    const TUNSETPERSIST: libc::c_ulong = 0x4004_54cb;
+    const TUNSETOWNER: libc::c_ulong = 0x4004_54cc;
+    const IFF_TUN: libc::c_short = 0x0001;
+    const IFF_NO_PI: libc::c_short = 0x1000;
+
+    /// `struct ifreq` with the flags member of its union, padded to the kernel's size.
+    #[repr(C)]
+    struct IfReq {
+        name: [u8; libc::IFNAMSIZ],
+        flags: libc::c_short,
+        pad: [u8; 22],
+    }
+
+    pub fn create_persistent(name: &IfName, owner: u32) -> Result<(), String> {
+        let err = |what: &str| {
+            format!(
+                "creating tun device {name}: {what}: {}",
+                std::io::Error::last_os_error()
+            )
+        };
+        let mut req = IfReq {
+            name: [0; libc::IFNAMSIZ],
+            flags: IFF_TUN | IFF_NO_PI,
+            pad: [0; 22],
+        };
+        // IfName is at most 15 bytes of ASCII: the name and its terminating NUL fit
+        req.name[..name.to_string().len()].copy_from_slice(name.to_string().as_bytes());
+        // SAFETY: open/ioctl/close on a descriptor we own; `req` outlives the calls and has the kernel's layout
+        unsafe {
+            let fd = libc::open(c"/dev/net/tun".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+            if fd < 0 {
+                return Err(err("open /dev/net/tun"));
+            }
+            let r = if libc::ioctl(fd, TUNSETIFF, &mut req) < 0 {
+                Err(err("TUNSETIFF"))
+            } else if libc::ioctl(fd, TUNSETOWNER, owner as libc::c_ulong) < 0 {
+                Err(err("TUNSETOWNER"))
+            } else if libc::ioctl(fd, TUNSETPERSIST, 1 as libc::c_ulong) < 0 {
+                Err(err("TUNSETPERSIST"))
+            } else {
+                Ok(())
+            };
+            libc::close(fd);
+            r
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn ifreq_has_the_kernel_size() {
+        assert_eq!(std::mem::size_of::<IfReq>(), 40);
+    }
 }
 
 /// Set MTU and bring the interface up.
@@ -287,8 +365,8 @@ fn our_routes() -> Result<Vec<RouteMessage>, String> {
     Ok(out)
 }
 
-/// Remove leftovers of a session that died without cleanup: routes tagged `RT_PROTO` and every xfrm interface bound
-/// to `IF_ID`, whatever its name. Returns the number of items removed.
+/// Remove leftovers of a session that died without cleanup: routes tagged `RT_PROTO`, every xfrm interface bound to
+/// `IF_ID` and every tun device aliased `TUN_ALIAS`, whatever its name. Returns the number of items removed.
 pub fn purge() -> Result<usize, String> {
     let mut n = 0;
     for r in our_routes()? {
@@ -313,7 +391,7 @@ pub fn purge() -> Result<usize, String> {
 pub fn ensure_free(name: &IfName) -> Result<(), String> {
     match get_link(name)? {
         Some(_) => Err(format!(
-            "interface {name} exists and isn't an Archway interface (xfrm, if_id {IF_ID:#x}); choose another interface name"
+            "interface {name} exists and isn't an Archway interface; choose another interface name"
         )),
         None => Ok(()),
     }

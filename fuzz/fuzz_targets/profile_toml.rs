@@ -2,7 +2,7 @@
 //! profile that loads, everything the app does with it before connecting: Save's sparse TOML must load back to the same
 //! profile and name the same type (a FortiGate file never gets a `type`, an Azure file always starts with one); a
 //! FortiGate one's backend request must survive its JSON trip to the backend, and an Azure one's OpenVPN config must
-//! have exactly the template's lines. The `type` key alone picks the type: FortiGate keys in an Azure file and Azure
+//! have exactly the template's lines; an SSL VPN file always starts with its type and holds no IKE sections. The `type` key alone picks the type: FortiGate keys in an Azure file and Azure
 //! keys in a FortiGate file are ignored, never mixed in.
 #![no_main]
 
@@ -28,6 +28,7 @@ fuzz_target!(|text: &str| {
             (Some(toml::Value::String(id)), Ok(p)) => assert_eq!(
                 match id.as_str() {
                     "fortigate-ikev2" => Some(Kind::FortiGateIkev2),
+                    "fortigate-ssl" => Some(Kind::FortiGateSsl),
                     "azure-openvpn" => Some(Kind::AzureOpenvpn),
                     _ => None,
                 },
@@ -43,7 +44,7 @@ fuzz_target!(|text: &str| {
     let Ok(p) = parsed else {
         return;
     };
-    let file = config::sparse(&p);
+    let file = config::profile_text(&p);
     let mut again = config::parse_profile(&file).expect("what Save writes loads again");
     again.id = p.id.clone(); // random per parse, not in the file
     assert_eq!(again, p, "a profile survives Save and load");
@@ -62,6 +63,12 @@ fuzz_target!(|text: &str| {
                 let back: BackendRequest =
                     serde_json::from_str(&json).expect("a built request is a valid request");
                 assert_eq!(back, req);
+            }
+        }
+        Vpn::FortiSsl(_) => {
+            assert!(file.starts_with("type = \"fortigate-ssl\"\n"), "{file}");
+            for s in ["[sso]", "[ike]", "[esp]"] {
+                assert!(!file.contains(s), "{s} in an SSL VPN file:\n{file}");
             }
         }
         Vpn::Azure(az) => {

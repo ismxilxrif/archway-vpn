@@ -47,16 +47,9 @@ struct CapData {
     inheritable: u32,
 }
 
-/// Switch to `uid` and its primary group, keeping only `KEPT_CAPS`. Must be called while still root.
-pub fn drop_to(uid: NonRootUid) -> Result<(), String> {
-    let uid = uid.get();
-    let err = |what: &str| {
-        format!(
-            "dropping privileges: {what}: {}",
-            std::io::Error::last_os_error()
-        )
-    };
-    // SAFETY: plain libc calls on our own process; getpwuid_r writes only into the buffers we pass
+/// The primary group of user `uid`.
+pub fn primary_gid(uid: u32) -> Result<u32, String> {
+    // SAFETY: getpwuid_r writes only into the buffers we pass, which outlive the call
     unsafe {
         let mut pw: libc::passwd = std::mem::zeroed();
         let mut buf = vec![0 as libc::c_char; 4096];
@@ -66,7 +59,22 @@ pub fn drop_to(uid: NonRootUid) -> Result<(), String> {
         {
             return Err(format!("dropping privileges: no user with uid {uid}"));
         }
-        let gid = pw.pw_gid;
+        Ok(pw.pw_gid)
+    }
+}
+
+/// Switch to `uid` and its primary group, keeping only `KEPT_CAPS`. Must be called while still root.
+pub fn drop_to(uid: NonRootUid) -> Result<(), String> {
+    let uid = uid.get();
+    let err = |what: &str| {
+        format!(
+            "dropping privileges: {what}: {}",
+            std::io::Error::last_os_error()
+        )
+    };
+    let gid = primary_gid(uid)?;
+    // SAFETY: plain libc calls on our own process
+    unsafe {
         // keep the permitted capability set across setuid, so CAP_NET_ADMIN can be re-raised below
         if libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0 {
             return Err(err("PR_SET_KEEPCAPS"));

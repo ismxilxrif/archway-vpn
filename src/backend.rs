@@ -10,7 +10,7 @@
 use crate::charon::{self, ConnParams};
 use crate::config::{Config, FortiGate, Profile, RouteMode, UserAuth, Vpn};
 use crate::net::{DhGroup, Ipv4Net, Secret};
-use crate::protocol::{BackendEvent, BackendRequest, ClientAuth, EapIdentity, Routes};
+use crate::protocol::{BackendEvent, BackendRequest, ClientAuth, EapIdentity, Request, Routes};
 use crate::tunnel::{Tunnel, TunnelOpts};
 use crate::vici::EventName;
 use crate::{netlink, privdrop};
@@ -33,8 +33,10 @@ pub enum Event {
 }
 
 #[derive(Default)]
-struct Shared {
+pub struct Shared {
     backend_stdin: Option<ChildStdin>,
+    /// while a code prompt is open: where its answer goes (None: cancelled)
+    code: Option<std::sync::mpsc::Sender<Option<String>>>,
 }
 
 pub struct Session {
@@ -78,6 +80,13 @@ impl Session {
         if let Some(stdin) = self.shared.lock().unwrap().backend_stdin.as_mut() {
             let _ = stdin.write_all(b"disconnect\n");
             let _ = stdin.flush();
+        }
+    }
+
+    /// The code the user typed for the open code prompt; None: they cancelled it.
+    pub fn answer_code(&self, code: Option<String>) {
+        if let Some(tx) = self.shared.lock().unwrap().code.take() {
+            let _ = tx.send(code);
         }
     }
 
@@ -239,7 +248,35 @@ fn run(
         // OpenVPN 3 over D-Bus, as the user; none of the strongSwan path below
         Vpn::Azure(az) => crate::azure::run(p, az, cancel, send),
         Vpn::FortiGate(f) => run_fortigate(cfg, &p.psk, f, shared, cancel, send),
+        // signs in as the user, then openconnect as root
+        Vpn::FortiSsl(f) => crate::fortissl::run(cfg, f, shared, cancel, send),
     }
+}
+
+/// Show the code prompt with the FortiGate's `prompt` and wait for the answer; None when cancelled.
+pub fn ask_code(
+    shared: &Arc<Mutex<Shared>>,
+    cancel: &AtomicBool,
+    send: &(dyn Fn(Event) + Send + Sync),
+    prompt: &str,
+) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    shared.lock().unwrap().code = Some(tx);
+    send(Event::Backend(BackendEvent::CodeNeeded {
+        prompt: prompt.to_string(),
+    }));
+    let answer = loop {
+        if cancel.load(Ordering::SeqCst) {
+            break None;
+        }
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok(code) => break code,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+        }
+    };
+    shared.lock().unwrap().code = None;
+    answer
 }
 
 fn run_fortigate(
@@ -270,7 +307,7 @@ fn run_fortigate(
     let req = build_request(cfg, psk, p, client_auth(cfg, p, sso_token)?)?;
 
     // ---- 2. IKE + tunnel as root: pkexec <self> --backend ----
-    run_backend(&req, shared, cancel, send)
+    run_backend(&Request::Ikev2(req), shared, cancel, send)
 }
 
 /// SAML login; Err("") on user cancel.
@@ -320,8 +357,8 @@ fn sso_login(
     Ok(saml.token)
 }
 
-fn run_backend(
-    req: &BackendRequest,
+pub fn run_backend(
+    req: &Request,
     shared: &Arc<Mutex<Shared>>,
     cancel: &Arc<AtomicBool>,
     send: Arc<dyn Fn(Event) + Send + Sync>,
@@ -389,7 +426,7 @@ fn stdout_event(line: String) -> Event {
 }
 
 /// Networks for log lines: "10.0.0.0/8, 10.1.0.0/16".
-fn nets(v: &[Ipv4Net]) -> String {
+pub fn nets(v: &[Ipv4Net]) -> String {
     v.iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
@@ -397,7 +434,7 @@ fn nets(v: &[Ipv4Net]) -> String {
 }
 
 // ═════════════════════════════ privileged side ═════════════════════════════
-static STOP: AtomicBool = AtomicBool::new(false);
+pub static STOP: AtomicBool = AtomicBool::new(false);
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 
 fn out(line: String) {
@@ -405,13 +442,13 @@ fn out(line: String) {
     let _ = writeln!(o, "{line}"); // never panic on a closed pipe
     let _ = o.flush();
 }
-fn status(ev: BackendEvent) {
+pub fn status(ev: BackendEvent) {
     out(ev.to_line());
 }
-fn blog(m: String) {
+pub fn blog(m: String) {
     out(format!("[*] {m}"));
 }
-fn bdbg(m: String) {
+pub fn bdbg(m: String) {
     if VERBOSE.load(Ordering::Relaxed) {
         out(format!("[d] {m}"));
     }
@@ -441,7 +478,7 @@ pub fn privileged_main() -> i32 {
     if std::io::stdin().read_line(&mut first).unwrap_or(0) == 0 {
         return 1;
     }
-    let req: BackendRequest = match serde_json::from_str(&first) {
+    let req: Request = match serde_json::from_str(&first) {
         Ok(r) => r,
         Err(e) => {
             status(BackendEvent::Error {
@@ -450,7 +487,13 @@ pub fn privileged_main() -> i32 {
             return 1;
         }
     };
-    VERBOSE.store(req.verbose, Ordering::Relaxed);
+    VERBOSE.store(
+        match &req {
+            Request::Ikev2(r) => r.verbose,
+            Request::FortiSsl(r) => r.verbose,
+        },
+        Ordering::Relaxed,
+    );
     std::thread::spawn(|| {
         for line in std::io::stdin().lock().lines() {
             match line {
@@ -461,7 +504,11 @@ pub fn privileged_main() -> i32 {
         }
         STOP.store(true, Ordering::SeqCst); // also on EOF: front-end went away
     });
-    match run_privileged(&req) {
+    let result = match &req {
+        Request::Ikev2(r) => run_privileged(r),
+        Request::FortiSsl(r) => crate::openconnect::run_privileged(r),
+    };
+    match result {
         Ok(()) => 0,
         Err(e) => {
             blog(format!("ERROR: {e}"));

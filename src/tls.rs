@@ -377,7 +377,18 @@ pub fn https_post(
     verify: bool,
     log: Log,
 ) -> Result<(String, Vec<u8>), String> {
-    https_request("POST", host, port, path, headers, body, verify, log)
+    let r = https_request(
+        "POST",
+        host,
+        port,
+        path,
+        headers,
+        body,
+        verify,
+        READ_TIMEOUT,
+        log,
+    )?;
+    Ok((r.head, r.body))
 }
 
 /// HTTPS GET; returns (status line + headers, body). Redirects aren't followed.
@@ -389,8 +400,47 @@ pub fn https_get(
     verify: bool,
     log: Log,
 ) -> Result<(String, Vec<u8>), String> {
-    https_request("GET", host, port, path, headers, &[], verify, log)
+    let r = https_request(
+        "GET",
+        host,
+        port,
+        path,
+        headers,
+        &[],
+        verify,
+        READ_TIMEOUT,
+        log,
+    )?;
+    Ok((r.head, r.body))
 }
+
+/// An HTTPS response, with the certificate the server presented.
+pub struct Reply {
+    /// status line + headers
+    pub head: String,
+    pub body: Vec<u8>,
+    /// the server's own certificate (DER)
+    pub leaf: Vec<u8>,
+}
+
+/// HTTPS POST that waits up to `timeout` for the answer (a FortiGate login waits for the MFA push).
+#[allow(clippy::too_many_arguments)]
+pub fn https_post_waiting(
+    host: &str,
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    verify: bool,
+    timeout: Duration,
+    log: Log,
+) -> Result<Reply, String> {
+    https_request(
+        "POST", host, port, path, headers, body, verify, timeout, log,
+    )
+}
+
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[allow(clippy::too_many_arguments)]
 fn https_request(
@@ -401,14 +451,15 @@ fn https_request(
     headers: &[(&str, &str)],
     body: &[u8],
     verify: bool,
+    timeout: Duration,
     log: Log,
-) -> Result<(String, Vec<u8>), String> {
+) -> Result<Reply, String> {
     let cfg = client_config(verify, log)?;
     let name = ServerName::try_from(host.to_string())
         .map_err(|e| format!("bad server name {host}: {e}"))?;
     let mut conn = rustls::ClientConnection::new(cfg, name).map_err(|e| e.to_string())?;
     let mut sock = connect(host, port)?;
-    sock.set_read_timeout(Some(Duration::from_secs(15))).ok();
+    sock.set_read_timeout(Some(timeout)).ok();
     let mut tls = rustls::Stream::new(&mut conn, &mut sock);
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -427,7 +478,13 @@ fn https_request(
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !buf.is_empty() => {} // no close_notify
         Err(e) => return Err(format!("TLS: {e}")),
     }
-    split_http(&buf)
+    let leaf = conn
+        .peer_certificates()
+        .and_then(|c| c.first())
+        .map(|c| c.as_ref().to_vec())
+        .ok_or("TLS: the server sent no certificate")?;
+    let (head, body) = split_http(&buf)?;
+    Ok(Reply { head, body, leaf })
 }
 
 #[cfg(test)]

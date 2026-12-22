@@ -5,7 +5,7 @@
 
 use crate::net::{
     ClientUid, DhGroup, Host, IfName, Ipv4Net, Keepalive, LocalId, Mtu, Port, Proposal, Secret,
-    Username,
+    SessionCookie, SpkiPin, Username,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -62,7 +62,34 @@ impl Routes {
     }
 }
 
-/// What the GUI asks the privileged backend to do.
+/// What the GUI asks the privileged backend to do: one connection, on the engine its type runs on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    /// FortiGate IPsec IKEv2 on charon
+    Ikev2(BackendRequest),
+    /// FortiGate SSL VPN on openconnect
+    FortiSsl(SslRequest),
+}
+
+/// A FortiGate SSL VPN tunnel for a session the GUI already signed in to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SslRequest {
+    pub gateway: Host,
+    pub port: Port,
+    pub cookie: SessionCookie,
+    /// the gateway's public key as the sign-in saw it: openconnect accepts only this one
+    pub pin: SpkiPin,
+    /// UDP (DTLS) when the FortiGate offers it; TCP only otherwise
+    pub dtls: bool,
+    pub ifname: IfName,
+    pub mtu: Mtu,
+    pub routes: Routes,
+    pub block_ipv6: bool,
+    pub set_dns: bool,
+    pub verbose: bool,
+}
+
+/// An IKEv2 connection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BackendRequest {
     pub gateway: Host,
@@ -95,6 +122,16 @@ pub enum BackendEvent {
     },
     SamlOk {
         username: String,
+    },
+    /// SSL VPN: the FortiGate has the username and password, and waits for the MFA approval
+    MfaWait,
+    /// SSL VPN: the FortiGate asks for a code (RADIUS challenge); `prompt` is its own text
+    CodeNeeded {
+        prompt: String,
+    },
+    /// SSL VPN: signed in, openconnect starts the tunnel
+    SslStart {
+        gateway: Host,
     },
     IkeStart {
         gateway: Host,
@@ -162,6 +199,47 @@ mod tests {
             set_dns: true,
             verbose: false,
         }
+    }
+
+    fn ssl_request() -> SslRequest {
+        SslRequest {
+            gateway: "vpn.example.com".parse().unwrap(),
+            port: Port::new(443).unwrap(),
+            cookie: SessionCookie::try_from("cookie-secret".to_string()).unwrap(),
+            pin: SpkiPin([1; 32]),
+            dtls: true,
+            ifname: "archway0".parse().unwrap(),
+            mtu: Mtu::try_from(1400).unwrap(),
+            routes: Routes::Gateway,
+            block_ipv6: true,
+            set_dns: true,
+            verbose: false,
+        }
+    }
+
+    #[test]
+    fn both_request_types_round_trip_and_keep_their_secrets() {
+        for r in [Request::Ikev2(request()), Request::FortiSsl(ssl_request())] {
+            let line = serde_json::to_string(&r).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), r);
+            let debug = format!("{r:?}");
+            assert!(
+                !debug.contains("cookie-secret") && !debug.contains("psk-secret"),
+                "{debug}"
+            );
+        }
+        let mut v = serde_json::to_value(Request::FortiSsl(ssl_request())).unwrap();
+        v["FortiSsl"]["cookie"] = json!("a\nb");
+        assert!(
+            serde_json::from_value::<Request>(v.clone()).is_err(),
+            "a cookie that breaks the stdin line"
+        );
+        v["FortiSsl"]["cookie"] = json!("ok");
+        v["FortiSsl"]["pin"] = json!("sha1:00");
+        assert!(
+            serde_json::from_value::<Request>(v).is_err(),
+            "a pin openconnect wouldn't take"
+        );
     }
 
     #[test]
@@ -234,6 +312,13 @@ mod tests {
                 username: "jane".into(),
             },
             BackendEvent::IkeStart {
+                gateway: "vpn.example.com".parse().unwrap(),
+            },
+            BackendEvent::MfaWait,
+            BackendEvent::CodeNeeded {
+                prompt: "Enter the code".into(),
+            },
+            BackendEvent::SslStart {
                 gateway: "vpn.example.com".parse().unwrap(),
             },
             BackendEvent::Established {

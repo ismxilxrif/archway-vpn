@@ -68,6 +68,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "openconnect_report"
+path = "fuzz_targets/openconnect_report.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "backend_event"
 path = "fuzz_targets/backend_event.rs"
 test = false

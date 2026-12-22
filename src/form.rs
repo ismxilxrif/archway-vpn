@@ -2,7 +2,7 @@
 //! a field differs from it, the text lives in `Drafts`. A draft that doesn't parse shows its error under the field,
 //! keeps the last valid value, and makes the app refuse Save and Connect until it's fixed.
 
-use crate::config::{Profile, RouteMode, UserAuth};
+use crate::config::{Profile, RouteMode, UserAuth, Vpn};
 use eframe::egui::{self, RichText};
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -26,6 +26,8 @@ pub enum Field {
     Username,
     SsoPort,
     IkePort,
+    SslPort,
+    Realm,
     LocalId,
     CustomRoutes,
     IfName,
@@ -42,6 +44,8 @@ impl Field {
             Field::Username => "Username",
             Field::SsoPort => "SSO Port",
             Field::IkePort => "IKE UDP Port",
+            Field::SslPort => "Port",
+            Field::Realm => "Realm",
             Field::LocalId => "Local ID",
             Field::CustomRoutes => "Custom routes",
             Field::IfName => "Interface Name",
@@ -53,14 +57,27 @@ impl Field {
     /// username while SSO is on, custom routes outside Custom routing) blocks nothing; it's kept, and counts again once
     /// the mode uses the field.
     pub fn in_use(self, p: &Profile) -> bool {
-        let Some(f) = p.fortigate() else {
-            return !matches!(self, Field::Username | Field::SsoPort | Field::CustomRoutes);
-        };
-        match self {
-            Field::Username => !f.sso.enabled && f.auth.mode == UserAuth::Eap,
-            Field::SsoPort => f.sso.enabled,
-            Field::CustomRoutes => f.network.route_mode == RouteMode::Custom,
-            _ => true,
+        match &p.vpn {
+            Vpn::FortiGate(f) => match self {
+                Field::Username => !f.sso.enabled && f.auth.mode == UserAuth::Eap,
+                Field::SsoPort => f.sso.enabled,
+                Field::CustomRoutes => f.network.route_mode == RouteMode::Custom,
+                Field::SslPort | Field::Realm => false,
+                _ => true,
+            },
+            Vpn::FortiSsl(f) => match self {
+                Field::SsoPort | Field::IkePort | Field::LocalId => false,
+                Field::CustomRoutes => f.network.route_mode == RouteMode::Custom,
+                _ => true,
+            },
+            Vpn::Azure(_) => !matches!(
+                self,
+                Field::Username
+                    | Field::SsoPort
+                    | Field::CustomRoutes
+                    | Field::SslPort
+                    | Field::Realm
+            ),
         }
     }
 }

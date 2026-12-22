@@ -1726,7 +1726,7 @@ fn new_connection_lists_the_types_and_blocks_one_whose_engine_is_missing() {
     app_frame(&ctx, &mut app, vec![click_event(&nodes, "New Connection")]);
     // what's installed differs per machine: say what is
     let nc = app.new_connection.as_mut().expect("the dialog is open");
-    nc.missing = [None, Some(crate::openvpn3::install_hint())];
+    nc.missing = [None, None, Some(crate::openvpn3::install_hint())];
     nc.gateway = "vpn.example.com".into();
     let (nodes, _) = app_frame(&ctx, &mut app, vec![]);
     for kind in crate::config::Kind::ALL {
@@ -1748,7 +1748,7 @@ fn new_connection_lists_the_types_and_blocks_one_whose_engine_is_missing() {
     let (nodes, _) = app_frame(&ctx, &mut app, vec![]);
     app_frame(&ctx, &mut app, vec![click_event(&nodes, "New Connection")]);
     let nc = app.new_connection.as_mut().unwrap();
-    nc.missing = [None, Some(crate::openvpn3::install_hint())];
+    nc.missing = [None, None, Some(crate::openvpn3::install_hint())];
     let (nodes, _) = app_frame(&ctx, &mut app, vec![]);
     app_frame(&ctx, &mut app, vec![click_event(&nodes, "Azure VPN")]);
     let az = crate::azure::Azure {
@@ -1774,7 +1774,7 @@ fn new_connection_lists_the_types_and_blocks_one_whose_engine_is_missing() {
     assert_eq!(app.cfg.profiles.len(), n, "nothing imported");
 
     // installed: it imports
-    app.new_connection.as_mut().unwrap().missing = [None, None];
+    app.new_connection.as_mut().unwrap().missing = [None, None, None];
     let (nodes, _) = app_frame(&ctx, &mut app, vec![]);
     app_frame(&ctx, &mut app, vec![click_event(&nodes, "Import Profile")]);
     assert_eq!(app.cfg.profiles.len(), n + 1);
@@ -1793,7 +1793,7 @@ fn new_connection_fits_the_smallest_window() {
     let nc = app.new_connection.as_mut().unwrap();
     // the tallest form: Azure VPN with the missing-engine note and a picked profile's preview
     nc.kind = crate::config::Kind::AzureOpenvpn;
-    nc.missing = [None, Some(crate::openvpn3::install_hint())];
+    nc.missing = [None, None, Some(crate::openvpn3::install_hint())];
     nc.picked = Some(Err(crate::azure::import_file(b"not a profile").unwrap_err()));
     let ctx = egui::Context::default();
     ctx.enable_accesskit();

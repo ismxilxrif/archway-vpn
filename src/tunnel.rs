@@ -1,5 +1,6 @@
-//! Tunnel plumbing: our xfrm interface (bound to charon's SAs by `IF_ID`), and once charon has the SA up the virtual
-//! IP, routes, the IPv6 block and, in full tunnel, DNS routing. Every step records how to undo it.
+//! Tunnel plumbing: our interface (an xfrm interface bound to charon's SAs by `IF_ID`, or for SSL VPN a tun device
+//! openconnect opens), and once the VPN is up the virtual IP, routes, the IPv6 block and, in full tunnel, DNS routing.
+//! Every step records how to undo it.
 
 use crate::charon::Established;
 use crate::net::{IfName, Ipv4Net, Mtu};
@@ -41,6 +42,18 @@ impl Tunnel {
         ));
         refuse_existing(&o.ifname)?;
         let index = netlink::add_xfrm_link(&o.ifname)?;
+        Ok(Tunnel {
+            undo: vec![Undo::Link(index)],
+            index,
+            routes: vec![],
+            full: false,
+        })
+    }
+
+    /// Create the tun device for openconnect, owned by `owner` (it runs as that user).
+    pub fn create_tun(o: &TunnelOpts, owner: u32, log: &dyn Fn(String)) -> Result<Tunnel, String> {
+        log(format!("creating tun device {} for uid {owner}", o.ifname));
+        let index = netlink::add_tun_link(&o.ifname, owner)?;
         Ok(Tunnel {
             undo: vec![Undo::Link(index)],
             index,
