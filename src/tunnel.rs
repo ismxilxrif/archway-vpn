@@ -39,6 +39,7 @@ impl Tunnel {
             o.ifname,
             netlink::IF_ID
         ));
+        refuse_existing(&o.ifname)?;
         let index = netlink::add_xfrm_link(&o.ifname)?;
         Ok(Tunnel {
             undo: vec![Undo::Link(index)],
@@ -121,6 +122,17 @@ impl Tunnel {
                 log(format!("cleanup {u:?}: {e}"));
             }
         }
+    }
+}
+
+/// Our leftovers are purged before this runs, so an interface with the name belongs to something else. Without this
+/// check the backend could take over or delete it (it runs without a password prompt, see the polkit policy).
+fn refuse_existing(name: &IfName) -> Result<(), String> {
+    match netlink::link_index(name)? {
+        Some(_) => Err(format!(
+            "interface {name} already exists and isn't Archway's: choose another interface name in the connection"
+        )),
+        None => Ok(()),
     }
 }
 
@@ -213,6 +225,17 @@ mod tests {
     }
 
     fn quiet(_: String) {}
+
+    #[test]
+    #[ignore]
+    fn existing_interface_is_refused_and_left_alone() {
+        let o = TunnelOpts {
+            ifname: "lo".parse().unwrap(),
+            ..opts(None)
+        };
+        assert!(Tunnel::create(&o, &quiet).is_err());
+        assert!(netlink::link_index(&o.ifname).unwrap().is_some());
+    }
 
     #[test]
     #[ignore]
