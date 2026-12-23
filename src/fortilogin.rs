@@ -59,8 +59,9 @@ enum Outcome {
     Unexpected(String, String),
 }
 
-/// Sign in. `on_wait` is called when the FortiGate has the password and waits for the MFA approval; `ask_code` asks
-/// the user for a code (None: cancelled). Err("") when cancelled.
+/// Sign in. `on_wait` is called before each sign-in request, whose answer can take up to `MFA_WAIT` if the
+/// FortiGate waits for an MFA push (Archway can't tell whether it does); `ask_code` asks the user for a code (None:
+/// cancelled). Err("") when cancelled.
 pub fn login(
     p: &LoginParams,
     cancel: &AtomicBool,
@@ -239,7 +240,7 @@ fn refused() -> String {
         "error",
         "the FortiGate refused the sign-in",
         "the username or password is wrong, or the MFA request was denied or not approved in time",
-        "check them under Sign-in, then connect again and approve the request on your phone",
+        "check them under Sign-in, then connect again; approve the MFA request if one arrives",
     )
 }
 
@@ -296,7 +297,7 @@ fn unreachable(p: &LoginParams, e: &str) -> String {
         || e.contains("Resource temporarily")
     {
         format!(
-            "no answer within {}s; the MFA request may not have been approved",
+            "no answer within {}s; if your sign-in uses MFA by push, the request may not have been approved",
             MFA_WAIT.as_secs()
         )
     } else {
@@ -306,7 +307,7 @@ fn unreachable(p: &LoginParams, e: &str) -> String {
         "error",
         &format!("the sign-in to {}:{} failed", p.host, p.port),
         &note,
-        "check the gateway address and port, and approve the MFA request when it arrives",
+        "check the gateway address and port; approve the MFA request if one arrives",
     )
 }
 

@@ -74,7 +74,7 @@ fn login_params(f: &FortiSsl) -> Result<LoginParams, String> {
     let credentials = || {
         missing(
             "a username and password",
-            "the FortiGate checks them before it sends the MFA request",
+            "the FortiGate needs them to sign you in",
             "enter them under Sign-in",
         )
     };

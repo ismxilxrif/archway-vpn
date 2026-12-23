@@ -23,7 +23,7 @@ Nobody has audited the code. If you find a security problem, see [SECURITY.md](S
 
 - **Azure VPN with Microsoft Entra ID.** Import the profile the Azure portal gives you and sign in through your browser. Archway runs these connections on OpenVPN® 3 Linux.
 - **FortiGate IPsec (IKEv2) with single sign-on.** Sign in through your own browser, with your organisation's usual login page, password manager and MFA, which Fortinet's FortiClient for Linux can't do. Classic username and password logins and pre-shared-key-only setups work too. Archway runs these connections on strongSwan.
-- **FortiGate SSL VPN with MFA push.** Sign in with your username and password, then approve the MFA request on your phone. A code prompt works too. Archway runs these connections on openconnect.
+- **FortiGate SSL VPN with MFA push.** Sign in with your username and password. If the FortiGate uses MFA by push, approve the request on your phone. A code prompt works too. Archway runs these connections on openconnect.
 - **Built on established VPN engines.** The tunnel itself is handled by open-source VPN software with a long track record: [strongSwan](https://www.strongswan.org/) for FortiGate IPsec, [openconnect](https://www.infradead.org/openconnect/) for FortiGate SSL VPN and [OpenVPN® 3 Linux](https://codeberg.org/OpenVPN/openvpn3-linux) for Azure VPN. Archway adds the sign-in and the settings.
 - **Flexible routing.** Send only your company's networks through the VPN, route all traffic through it, or pick the networks yourself.
 - **Leak protection.** Archway uses the VPN's DNS so internal servers resolve by name, and in full-tunnel mode it blocks IPv6 so nothing bypasses the VPN.
@@ -103,7 +103,7 @@ This works for FortiGates that still have SSL VPN tunnel mode. FortiOS 7.6.3 and
 1. Click **New Connection**, choose **FortiGate SSL VPN**, enter a name and the **Remote Gateway**, and click **Add Connection**.
 2. Under **Connection**, set **Port** to the FortiGate's SSL VPN port (`config vpn ssl settings` → `port`). Set **Realm** only if your portal link has one, as in `https://vpn.example.com/<realm>`.
 3. Under **Sign-in**, enter your username and password.
-4. Click **Connect**. The FortiGate checks your password and sends the MFA request. Approve it on your phone within two minutes. If the FortiGate asks for a code instead, type it in the prompt that opens.
+4. Click **Connect**. Archway sends your username and password to the FortiGate. If your sign-in uses MFA by push, approve the request on your phone within two minutes. If the FortiGate asks for a code, type it in the prompt that opens.
 5. The system asks for your password. Then openconnect starts the tunnel and the status shows **Connected**.
 
 **Network** has the same routing choices as the IPsec type. *As pushed by the FortiGate* routes the FortiGate's split-tunnel networks, or all traffic when it sends none. **Security and Transport** has the certificate check and DTLS (UDP), both on by default.

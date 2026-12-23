@@ -78,7 +78,7 @@ impl State {
             State::Idle => "Disconnected",
             State::Authenticating => match kind {
                 Kind::FortiGateIkev2 => "Waiting for SSO login in your browser…",
-                Kind::FortiGateSsl => "Signing in… approve the MFA request on your phone",
+                Kind::FortiGateSsl => "Signing in to the FortiGate…",
                 Kind::AzureOpenvpn => "Waiting for the Microsoft sign-in in your browser…",
             },
             State::Elevating => "Waiting for root authorization…",

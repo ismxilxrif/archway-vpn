@@ -901,15 +901,16 @@ impl App {
         }
     }
 
-    /// SSL VPN sign-in: approve the push, or type the code the FortiGate asks for.
+    /// SSL VPN sign-in. The FortiGate doesn't say whether it waits for a push (RADIUS) or for nothing, so the push is
+    /// only mentioned as a possibility. A code prompt is known: the FortiGate asked for it.
     fn mfa_banner(&mut self, ui: &mut Ui) {
         let t = theme::tokens(ui);
         let mut answer = None;
         match &mut self.info.code_prompt {
             None => theme::banner(ui, BannerKind::Info, icon::LOG_IN, |ui| {
-                ui.label(theme::title(ui, "Approve the sign-in on your phone.", 16.0));
+                ui.label(theme::title(ui, "Signing in to the FortiGate…", 16.0));
                 ui.label(
-                    RichText::new("The FortiGate checked your password and sent the MFA request. It waits up to two minutes for your approval.")
+                    RichText::new("If your sign-in uses MFA by push, approve the request on your phone. The FortiGate can take up to two minutes to answer.")
                         .color(t.secondary),
                 );
             }),

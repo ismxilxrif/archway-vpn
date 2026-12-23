@@ -12,7 +12,7 @@ use crate::fortissl::FortiSsl;
 use crate::theme;
 use eframe::egui::{RichText, Ui};
 
-const INTRO: &str = "SSL VPN tunnel mode to a FortiGate. You sign in with your username and password, then approve the MFA request the FortiGate sends. FortiOS 7.6.3 and newer don't have SSL VPN tunnel mode: use the IPsec FortiGate type there.";
+const INTRO: &str = "SSL VPN tunnel mode to a FortiGate. You sign in with your username and password, then approve the MFA request if the FortiGate sends one. FortiOS 7.6.3 and newer don't have SSL VPN tunnel mode: use the IPsec FortiGate type there.";
 
 /// New Connection, FortiGate SSL VPN: name and gateway; the rest is set in the editor.
 pub fn new_form(ui: &mut Ui, nc: &mut crate::NewConnection) -> Footer {
@@ -164,7 +164,9 @@ fn sign_in_card(
         theme::card_title(
             ui,
             "Sign-in",
-            Some("Checked by the FortiGate (RADIUS, LDAP or local), then MFA by push or code"),
+            Some(
+                "Checked by the FortiGate (RADIUS, LDAP or local), with MFA by push or code if it's set up",
+            ),
         );
         let w = half(ui);
         let credentials = fix == Some(Fix::Credentials);
