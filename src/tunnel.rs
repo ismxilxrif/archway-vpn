@@ -53,6 +53,7 @@ impl Tunnel {
     /// Create the tun device for openconnect, owned by `owner` (it runs as that user).
     pub fn create_tun(o: &TunnelOpts, owner: u32, log: &dyn Fn(String)) -> Result<Tunnel, String> {
         log(format!("creating tun device {} for uid {owner}", o.ifname));
+        refuse_existing(&o.ifname)?;
         let index = netlink::add_tun_link(&o.ifname, owner)?;
         Ok(Tunnel {
             undo: vec![Undo::Link(index)],
@@ -247,6 +248,7 @@ mod tests {
             ..opts(None)
         };
         assert!(Tunnel::create(&o, &quiet).is_err());
+        assert!(Tunnel::create_tun(&o, 1000, &quiet).is_err());
         assert!(netlink::link_index(&o.ifname).unwrap().is_some());
     }
 
