@@ -155,6 +155,8 @@ With rustup, cargo uses the Rust version pinned in `rust-toolchain.toml` and ins
 
 The binary is self-contained. When you connect to a FortiGate, it starts a second copy of itself as root (`pkexec archway-vpn --backend`).
 
+The packages install a polkit policy (`io.github.teadrinkingprogrammer.archwayvpn.backend`), so in your local, active session this needs no password, as with NetworkManager VPNs. Over SSH or from an inactive session, polkit still asks for an admin password. A build run from `target/` isn't covered by the policy and asks every time.
+
 | Command | Purpose |
 |---|---|
 | `archway-vpn` | Start the GUI |
@@ -330,6 +332,7 @@ The GUI polls the session's status over D-Bus. OpenVPN® 3's services do the pri
   - Verification is on by default. With it off, any certificate is accepted, as in FortiClient's default setup, and anyone on the network path can send you to a fake login page. The editor warns about this under the checkbox.
 - Dependencies, rustls among them, are compiled into the binary, so security fixes in them ship as a new Archway release. CI checks `Cargo.lock` against the RustSec advisory database on every change and weekly.
 - The pkexec prompt names the binary path. Run the app from a location that only you (or root) can write to.
+- The polkit policy lets any program in your active session start the backend without a password, but only `/usr/bin/archway-vpn --backend`. Such a program gets what NetworkManager already allows: a tunnel and its routes. The backend refuses an interface name that already exists, so a request can't take over or delete another interface. To require a password again, override the action in `/etc/polkit-1/rules.d/`.
 - The backend runs no shell and no external commands. It configures the kernel over netlink, hands DNS to the standard `resolvconf` (through strongSwan) and controls strongSwan over its VICI socket. Interface names, routes, gateway names and proposals are checked against strict formats before anything runs as root, so a shared profile or a gateway can't inject commands.
 - strongSwan runs as a private instance with its own config and control socket in `/run/archway-vpn` (root only), with a fixed plugin list.
 - Split networks from mode config (`ipv4-split-include`, sent as `INTERNAL_IP4_SUBNET`) are read by the optional strongSwan plugin in [`strongswan-plugin/`](strongswan-plugin/README.md), which must be built for the installed strongSwan version. With "As pushed by the FortiGate" routing, Archway routes those networks where the traffic selectors cover them, so a FortiGate that agrees to `0.0.0.0/0` still gets a split tunnel. Without the plugin, or without split networks, routes come from the traffic selectors. Other mode config extras (search domain, banner) and Fortinet private notifies (license blob, EMS serial) aren't used.

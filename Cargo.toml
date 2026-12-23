@@ -97,6 +97,8 @@ assets = [
     ["target/release/archway-vpn", "usr/bin/", "755"],
     ["assets/archway-vpn.desktop", "usr/share/applications/", "644"],
     ["assets/archway-vpn.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    # no password prompt for the backend in the active local session
+    ["assets/io.github.teadrinkingprogrammer.archwayvpn.policy", "usr/share/polkit-1/actions/", "644"],
     ["LICENSE-MIT", "usr/share/doc/archway-vpn/", "644"],
     ["LICENSE-APACHE", "usr/share/doc/archway-vpn/", "644"],
     # the bundled fonts' licences
@@ -146,6 +148,7 @@ assets = [
     { source = "target/release/archway-vpn", dest = "/usr/bin/archway-vpn", mode = "755" },
     { source = "assets/archway-vpn.desktop", dest = "/usr/share/applications/archway-vpn.desktop", mode = "644" },
     { source = "assets/archway-vpn.svg", dest = "/usr/share/icons/hicolor/scalable/apps/archway-vpn.svg", mode = "644" },
+    { source = "assets/io.github.teadrinkingprogrammer.archwayvpn.policy", dest = "/usr/share/polkit-1/actions/io.github.teadrinkingprogrammer.archwayvpn.policy", mode = "644" },
     { source = "LICENSE-MIT", dest = "/usr/share/licenses/archway-vpn/LICENSE-MIT", mode = "644", doc = true },
     { source = "LICENSE-APACHE", dest = "/usr/share/licenses/archway-vpn/LICENSE-APACHE", mode = "644", doc = true },
     # the bundled fonts' licences

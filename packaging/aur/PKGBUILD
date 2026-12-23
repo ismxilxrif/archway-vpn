@@ -50,5 +50,6 @@ package() {
     install -Dm755 target/release/archway-vpn "$pkgdir/usr/bin/archway-vpn"
     install -Dm644 assets/archway-vpn.desktop "$pkgdir/usr/share/applications/archway-vpn.desktop"
     install -Dm644 assets/archway-vpn.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/archway-vpn.svg"
+    install -Dm644 assets/io.github.teadrinkingprogrammer.archwayvpn.policy "$pkgdir/usr/share/polkit-1/actions/io.github.teadrinkingprogrammer.archwayvpn.policy"
     install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

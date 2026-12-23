@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  pkexec of /usr/bin/archway-vpn with the backend flag (see exec.argv1 below): the privileged side of a FortiGate
+  connection.
+  The user at the local, active session connects without a password, as NetworkManager allows for its VPNs.
+  Remote (SSH) and inactive sessions still need an admin password.
+  The backend reads one typed request on stdin and runs no shell or external commands (README, Security).
+-->
+<policyconfig>
+  <vendor>Archway VPN</vendor>
+  <vendor_url>https://github.com/TeaDrinkingProgrammer/archway-vpn</vendor_url>
+  <icon_name>archway-vpn</icon_name>
+  <action id="io.github.teadrinkingprogrammer.archwayvpn.backend">
+    <description>Set up an Archway VPN tunnel</description>
+    <message>Authentication is required to set up the VPN tunnel</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/archway-vpn</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--backend</annotate>
+  </action>
+</policyconfig>
