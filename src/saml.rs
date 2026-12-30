@@ -184,6 +184,25 @@ pub fn js_redirect(html: &str) -> Option<String> {
         .map(|(u, _)| u.to_string())
 }
 
+/// Where `saml_login` sends the browser: the script redirect in the page, or else, as some FortiGates answer, a
+/// redirect status with a `Location` header (upstream issue #24).
+pub fn start_url(head: &str, html: &str) -> Option<String> {
+    js_redirect(html).or_else(|| location(head))
+}
+
+fn location(head: &str) -> Option<String> {
+    let mut lines = head.lines();
+    let status = lines.next()?.split_whitespace().nth(1)?;
+    if !status.starts_with('3') {
+        return None;
+    }
+    lines
+        .filter_map(|l| l.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("location"))
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 /// Given the FortiGate's SSO start page: the identity provider URL it only redirects to by script, when the browser can
 /// go there directly. Not when the page sets a cookie (the FortiGate would need it back when the IdP posts the answer)
 /// or the target isn't https.
@@ -308,7 +327,7 @@ pub fn login(
         Ok(r) => r.map_err(|e| port_error(p, &e))?,
     };
     let html = String::from_utf8_lossy(&html);
-    let start = js_redirect(&html).ok_or_else(|| {
+    let start = start_url(&head, &html).ok_or_else(|| {
         port_error(
             p,
             &format!(
@@ -451,6 +470,28 @@ pub fn wait_for_callback<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_url_from_script_or_location_header() {
+        let js = "<script>window.location=\"/remote/saml/start?x=1\";</script>";
+        assert_eq!(
+            start_url("HTTP/1.1 200 OK", js).as_deref(),
+            Some("/remote/saml/start?x=1")
+        );
+        let see_other =
+            "HTTP/1.1 303 See Other\r\nlocation: https://gw:11443/remote/saml/start?x=1\r\n";
+        assert_eq!(
+            start_url(see_other, "").as_deref(),
+            Some("https://gw:11443/remote/saml/start?x=1")
+        );
+        // the script wins over the header; a Location on a non-redirect status isn't followed
+        assert_eq!(
+            start_url(see_other, js).as_deref(),
+            Some("/remote/saml/start?x=1")
+        );
+        assert_eq!(start_url("HTTP/1.1 200 OK\r\nLocation: /x\r\n", ""), None);
+        assert_eq!(start_url("HTTP/1.1 302 Found\r\nLocation: \r\n", ""), None);
+    }
 
     #[test]
     fn only_the_browsers_redirect_is_a_callback() {
