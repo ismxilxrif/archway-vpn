@@ -485,6 +485,53 @@ fn close_dialog_save_failure_keeps_dialog_open_with_error() {
     );
 }
 
+#[test]
+fn close_while_connected_without_tray_still_asks() {
+    let _t = TempConfig::new();
+    let mut app = app_with(&MemoryStore::default());
+    app.state = State::Connected;
+    app.cfg.profiles[0].description = "dirty".into();
+    let mut f = Frames::new();
+    assert!(
+        f.run(&mut app, true, vec![])
+            .contains(&egui::ViewportCommand::CancelClose)
+    );
+    assert!(!app.to_tray);
+}
+
+#[test]
+fn quit_then_cancel_keeps_the_window_closing_to_tray() {
+    let _t = TempConfig::new();
+    let mut app = app_with(&MemoryStore::default());
+    app.cfg.profiles[0].description = "dirty".into();
+    app.quit_requested = true;
+    let mut f = Frames::new();
+    f.run(&mut app, true, vec![]);
+    f.run(&mut app, false, vec![]);
+    f.click(&mut app, "Cancel");
+    assert!(!app.quit_requested);
+}
+
+#[test]
+fn tray_status_names_the_connection() {
+    let _t = TempConfig::new();
+    let mut app = app_with(&MemoryStore::default());
+    let name = app.cfg.profiles[0].name.to_string();
+    let idle = app.tray_status();
+    assert!(!idle.active);
+    assert_eq!(idle.text, "Disconnected");
+    app.state = State::Elevating;
+    assert_eq!(
+        app.tray_status().text,
+        format!("{name}: Waiting for root authorization…")
+    );
+    app.state = State::Connected;
+    app.info.ip = Some(Ipv4Addr::new(10, 0, 0, 7));
+    let up = app.tray_status();
+    assert!(up.active);
+    assert_eq!(up.text, format!("Connected to {name} (10.0.0.7)"));
+}
+
 // ---- whole window ----
 
 /// One frame of the full app; returns the texts and what was copied to the clipboard.
@@ -502,7 +549,7 @@ fn app_frame(
             events,
             ..Default::default()
         },
-        |ui| eframe::App::ui(app, ui, &mut ef),
+        |ui| app.ui(ui, &mut ef),
     );
     let nodes = out
         .platform_output
@@ -625,7 +672,7 @@ fn finished_sso_login_asks_for_attention() {
     let ctx = egui::Context::default();
     let frame = |app: &mut App| {
         let mut ef = eframe::Frame::_new_kittest();
-        let out = ctx.run_ui(Default::default(), |ui| eframe::App::ui(app, ui, &mut ef));
+        let out = ctx.run_ui(Default::default(), |ui| app.ui(ui, &mut ef));
         let cmds = out
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -1081,7 +1128,7 @@ fn frame_focus(
             events,
             ..Default::default()
         },
-        |ui| eframe::App::ui(app, ui, &mut ef),
+        |ui| app.ui(ui, &mut ef),
     );
     let u = out.platform_output.accesskit_update.take().unwrap();
     out.drop_without_applying_deltas();
@@ -1525,7 +1572,7 @@ fn sized_frames(
             events: std::mem::take(&mut events),
             ..Default::default()
         };
-        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut ef));
+        let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut ef));
         if let Some(u) = out.platform_output.accesskit_update.take() {
             last = (u.nodes, u.focus);
         }
@@ -1666,9 +1713,7 @@ fn repaint_delay_in(state: State) -> std::time::Duration {
     let mut ef = eframe::Frame::_new_kittest();
     let mut delay = std::time::Duration::MAX;
     for _ in 0..4 {
-        let out = ctx.run_ui(Default::default(), |ui| {
-            eframe::App::ui(&mut app, ui, &mut ef)
-        });
+        let out = ctx.run_ui(Default::default(), |ui| app.ui(ui, &mut ef));
         delay = out
             .viewport_output
             .get(&egui::ViewportId::ROOT)

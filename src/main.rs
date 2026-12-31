@@ -6,6 +6,7 @@
 
 mod azure;
 mod backend;
+mod background;
 mod charon;
 mod config;
 mod diag;
@@ -14,6 +15,7 @@ mod form;
 mod fortilogin;
 mod fortissl;
 mod glide;
+mod instance;
 mod keyring;
 mod net;
 mod netlink;
@@ -27,6 +29,7 @@ mod saml;
 mod systemd;
 mod theme;
 mod tls;
+mod tray;
 mod tunnel;
 mod vici;
 mod view;
@@ -152,6 +155,12 @@ struct App {
     stats_at: Option<Instant>,
     glide: glide::Glide,
     new_connection: Option<NewConnection>,
+    /// None: no tray host; closing the window ends the session
+    tray: Option<tray::Tray>,
+    /// the user picked Quit in the tray or the window: the next close ends the session, not to the tray
+    quit_requested: bool,
+    /// the window closed to the tray; `background::run` keeps the app going
+    to_tray: bool,
 }
 
 /// The open New Connection dialog: a list of connection types, and the selected type's first settings.
@@ -304,6 +313,9 @@ impl App {
             stats_at: None,
             glide: glide::Glide::default(),
             new_connection: None,
+            tray: None,
+            quit_requested: false,
+            to_tray: false,
         };
         if !config_path().exists() {
             app.save(); // writes the generated UID on first start
@@ -418,9 +430,14 @@ impl App {
         }
     }
 
-    /// Ask before closing with unsaved changes.
+    /// Close to the tray while connected (background.rs); else ask before closing with unsaved changes.
     fn close_guard(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.unsaved() {
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close && self.closes_to_tray() {
+            self.to_tray = true;
+            return;
+        }
+        if close && !self.allow_close && self.unsaved() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_close = true;
         }
@@ -461,6 +478,7 @@ impl App {
                     }
                     if ui.button("Cancel").clicked() {
                         self.confirm_close = false;
+                        self.quit_requested = false;
                     }
                 });
             });
@@ -753,7 +771,8 @@ fn connect_error(message: String) -> String {
     }
 }
 
-impl eframe::App for App {
+/// The window's side of `App`; background.rs owns the window.
+impl App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
         self.handle_events();
@@ -788,12 +807,6 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.glide.hook(ctx, raw_input);
     }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Some(s) = self.session.take() {
-            s.shutdown(std::time::Duration::from_secs(8));
-        }
-    }
 }
 
 fn main() -> eframe::Result<()> {
@@ -809,7 +822,23 @@ fn main() -> eframe::Result<()> {
     }
     // RUST_LOG=info/debug shows renderer / windowing backend diagnostics (eframe, egui_glow, winit, glutin)
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    let opts = eframe::NativeOptions {
+    // one context for every window: the session thread keeps it to wake the window
+    let ctx = egui::Context::default();
+    let (tx, commands) = channel();
+    let instance = match instance::claim(tx.clone(), ctx.clone()) {
+        instance::Instance::Other => return Ok(()),
+        i => i,
+    };
+    let mut app = App::new();
+    if let instance::Instance::Unknown(e) = &instance {
+        app.push_log(format!("no single-instance check ({e})"));
+    }
+    app.start_tray(tx, ctx.clone());
+    background::run(app, ctx, commands)
+}
+
+fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Archway")
             .with_app_id("archway-vpn")
@@ -821,15 +850,7 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1000.0, 760.0])
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
-    };
-    eframe::run_native(
-        "Archway",
-        opts,
-        Box::new(|cc| {
-            theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
-        }),
-    )
+    }
 }
 
 /// The local time as `HH:MM:SS.mmm`, for log lines.

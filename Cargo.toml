@@ -23,6 +23,7 @@ env_logger = { version = "0.11.11", default-features = false, features = ["auto-
 futures-util = "0.3.34"
 getrandom = "0.4"
 ipnet = "2.12"
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
 libc = "0.2.190"
 netlink-packet-route = "0.33"
 netlink-sys = "0.9"

@@ -94,7 +94,11 @@ On Arch Linux, build the package with the PKGBUILD in `packaging/aur/`, and inst
 4. Click **Connect**. With SSO your browser opens; log in there. Then the system asks for your password. Once the tunnel is up, the status shows **Connected**.
 
    ![A connected FortiGate connection with its IP address, traffic and routes](docs/connected.png)
-5. Click **Disconnect** to close the tunnel. Closing the window disconnects too.
+5. Click **Disconnect** to close the tunnel.
+
+Archway shows a tray icon. Its menu has **Open Archway**, **Disconnect** and **Quit**. If you close the window while a connection is up or connecting, Archway stays in the tray and the tunnel stays up. If you close the window while disconnected, or pick **Quit**, Archway disconnects and exits. If you start Archway again while it runs, the running instance opens its window.
+
+GNOME shows the tray icon only with the AppIndicator extension. Ubuntu has this extension on by default. Without a tray, closing the window disconnects.
 
 ### FortiGate SSL VPN
 
@@ -324,6 +328,9 @@ The GUI polls the session's status over D-Bus. OpenVPN® 3's services do the pri
 | File | Role |
 |---|---|
 | `src/main.rs` | app state and button actions; dispatches `--backend` |
+| `src/background.rs` | window lifecycle: close to the tray, reopen, quit |
+| `src/tray.rs` | tray icon and menu (StatusNotifierItem) |
+| `src/instance.rs` | one instance per session over the session D-Bus |
 | `src/view.rs` | what the window shows: connection list, status card, editor, settings, log |
 | `src/form.rs` | editing typed settings as text, with errors under the field |
 | `src/theme.rs` | colours, fonts and custom widgets |
