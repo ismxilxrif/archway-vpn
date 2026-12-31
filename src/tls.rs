@@ -77,6 +77,9 @@ fn response_complete(buf: &[u8]) -> bool {
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    // rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; aws-lc-rs has it but needs a
+    // cmake/C build. ring stays until that switch is its own change.
+    #[allow(deprecated)]
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
