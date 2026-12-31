@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "archway-vpn"
-version = "0.4.2+local11"
+version = "0.4.2+local12"
 dependencies = [
  "ashpd",
  "async-io",
